@@ -66,10 +66,10 @@ class PreSynthQueueProcessor(FrameProcessor):
         self._workers: list[asyncio.Task] = []
         self._playback_task: asyncio.Task | None = None
 
-        # seq -> audio chunks, in request order; playback drains from the
-        # lowest available seq only.
+        # seq -> streaming chunk queue, in request order; playback drains from
+        # the lowest available seq immediately as frames arrive.
         self._next_seq = 0
-        self._pending: dict[int, list[TTSAudioRawFrame]] = {}
+        self._pending: dict[int, asyncio.Queue[TTSAudioRawFrame | None]] = {}
         self._chunk_condition = asyncio.Condition()
         self._closed = False
         # Requests a worker has taken but not finished synthesizing: more
@@ -139,23 +139,21 @@ class PreSynthQueueProcessor(FrameProcessor):
                 seq = self._next_seq
                 self._next_seq += 1
                 self._in_flight += 1
+                seq_queue: asyncio.Queue[TTSAudioRawFrame | None] = asyncio.Queue()
+                async with self._chunk_condition:
+                    self._pending[seq] = seq_queue
+                    self._chunk_condition.notify_all()
                 try:
-                    chunks: list[TTSAudioRawFrame] = []
                     async for frame in tts.run_tts(request.text, str(seq)):
                         if isinstance(frame, TTSAudioRawFrame):
-                            chunks.append(frame)
-                    async with self._chunk_condition:
-                        self._pending[seq] = chunks
-                        self._chunk_condition.notify_all()
+                            seq_queue.put_nowait(frame)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
                     logger.warning(f"[pre-synth] TTS failed for seq {seq}: {exc}")
-                    async with self._chunk_condition:
-                        self._pending[seq] = []
-                        self._chunk_condition.notify_all()
                 finally:
                     self._in_flight = max(0, self._in_flight - 1)
+                    seq_queue.put_nowait(None)
         finally:
             await tts.stop(None)
 
@@ -168,9 +166,14 @@ class PreSynthQueueProcessor(FrameProcessor):
                         await self._chunk_condition.wait()
                     if self._closed:
                         return
-                    chunks = self._pending.pop(next_to_play)
+                    seq_queue = self._pending.pop(next_to_play)
                 next_to_play += 1
-                for chunk in chunks:
+                had_audio = False
+                while not self._closed:
+                    chunk = await seq_queue.get()
+                    if chunk is None:
+                        break
+                    had_audio = True
                     await self.push_frame(chunk)
                 # Nothing else is ready or being synthesized: this was the
                 # last sentence of the reply. The output transport ends the
@@ -178,7 +181,7 @@ class PreSynthQueueProcessor(FrameProcessor):
                 # audio before it has played; without it, it only notices
                 # after a 3 s silence fallback, which keeps the client
                 # showing "speaking" long after the agent went quiet.
-                if chunks and next_to_play not in self._pending and self._in_flight == 0:
+                if had_audio and next_to_play not in self._pending and self._in_flight == 0:
                     await self.push_frame(TTSStoppedFrame())
         except asyncio.CancelledError:
             return

@@ -42,10 +42,13 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
 SIDECAR_LOG="/tmp/sisyphus-sidecar.log"
+GATEWAY_LOG="/tmp/sisyphus-gateway.log"
 BACKEND_LOG="/tmp/sisyphus-backend.log"
 FRONTEND_LOG="/tmp/sisyphus-frontend.log"
 FRONTEND_PORT=1420
 SIDECAR_ENTRY="$REPO_ROOT/agent-runtime/dist/index.js"
+GATEWAY_DIR="$REPO_ROOT/model-gateway"
+GATEWAY_BIN="$GATEWAY_DIR/target/release/sisyphus-model-gateway"
 
 # Resolve the backend port from .env's WEBRTC_PORT, falling back to 7860.
 BACKEND_PORT=7860
@@ -53,6 +56,15 @@ if [[ -f "$REPO_ROOT/.env" ]]; then
   ENV_PORT="$(grep -E '^WEBRTC_PORT=' "$REPO_ROOT/.env" | tail -n1 | cut -d'=' -f2- | tr -d '[:space:]' || true)"
   if [[ -n "$ENV_PORT" ]]; then
     BACKEND_PORT="$ENV_PORT"
+  fi
+fi
+
+# Resolve the model-gateway port from .env's MODEL_GATEWAY_PORT, falling back to 7870.
+GATEWAY_PORT=7870
+if [[ -f "$REPO_ROOT/.env" ]]; then
+  ENV_GATEWAY_PORT="$(grep -E '^MODEL_GATEWAY_PORT=' "$REPO_ROOT/.env" | tail -n1 | cut -d'=' -f2- | tr -d '[:space:]' || true)"
+  if [[ -n "$ENV_GATEWAY_PORT" ]]; then
+    GATEWAY_PORT="$ENV_GATEWAY_PORT"
   fi
 fi
 
@@ -113,18 +125,21 @@ wait_port_free() {
 
 echo "==> Stopping any existing services..."
 kill_port "$SIDECAR_PORT" "sidecar"
+kill_port "$GATEWAY_PORT" "model-gateway"
 kill_port "$BACKEND_PORT" "backend"
 kill_port "$FRONTEND_PORT" "frontend"
 # Belt-and-suspenders: also kill by invocation pattern, in case a previous
 # run is hung without having bound its port (patterns are specific enough
 # not to match unrelated tools like other apps' "app-server" processes).
 pkill -f "agent-runtime/dist/index.js" 2>/dev/null || true
+pkill -f "sisyphus-model-gateway" 2>/dev/null || true
 pkill -f "python -m app.server" 2>/dev/null || true
 pkill -f "vite.*--prefix client" 2>/dev/null || true
 
 # Make sure every port is actually free before launching replacements --
 # see wait_port_free's doc comment for why this matters (stale-process trap).
 wait_port_free "$SIDECAR_PORT" || true
+wait_port_free "$GATEWAY_PORT" || true
 wait_port_free "$BACKEND_PORT" || true
 wait_port_free "$FRONTEND_PORT" || true
 
@@ -203,6 +218,37 @@ if [[ "$NODE_OK" -eq 1 && -f "$SIDECAR_ENTRY" ]]; then
   fi
 fi
 
+# --- Step 3.5: build (if needed) and start Rust model-gateway ---------------
+GATEWAY_OK=0
+gateway_needs_build() {
+  [[ ! -x "$GATEWAY_BIN" ]] && return 0
+  local newer
+  newer="$(find "$GATEWAY_DIR/src" "$GATEWAY_DIR/Cargo.toml" \
+    -type f -newer "$GATEWAY_BIN" -print -quit 2>/dev/null || true)"
+  [[ -n "$newer" ]]
+}
+
+if [[ -d "$GATEWAY_DIR" ]] && command -v cargo &>/dev/null; then
+  if gateway_needs_build; then
+    echo "==> Building Rust model-gateway (release)..."
+    (cd "$GATEWAY_DIR" && cargo build --release) || echo "==> WARNING: model-gateway build failed -- Python fallback pool will be used."
+  fi
+  if [[ -x "$GATEWAY_BIN" ]]; then
+    echo "==> Starting Rust model-gateway on port ${GATEWAY_PORT}..."
+    (
+      cd "$REPO_ROOT"
+      set -a
+      [[ -f "$REPO_ROOT/.env" ]] && source "$REPO_ROOT/.env"
+      set +a
+      MODEL_GATEWAY_PORT="$GATEWAY_PORT" nohup "$GATEWAY_BIN" >"$GATEWAY_LOG" 2>&1 </dev/null &
+    ) >/dev/null 2>&1 </dev/null
+    wait_for_port "$GATEWAY_PORT" && GATEWAY_OK=1 || true
+    if [[ "$GATEWAY_OK" -ne 1 ]]; then
+      echo "==> WARNING: model-gateway did not bind port ${GATEWAY_PORT} within timeout -- check ${GATEWAY_LOG}"
+    fi
+  fi
+fi
+
 # --- Step 4: start the Python backend, then the frontend --------------------
 echo "==> Starting backend (uv run python -m app.server) on port ${BACKEND_PORT}..."
 # The outer redirections fully detach the launcher subshells (not just the
@@ -219,6 +265,7 @@ FRONTEND_OK=0
 wait_for_port "$BACKEND_PORT" && BACKEND_OK=1 || true
 wait_for_port "$FRONTEND_PORT" && FRONTEND_OK=1 || true
 SIDECAR_PID="$(lsof -ti ":${SIDECAR_PORT}" 2>/dev/null | head -n1 || true)"
+GATEWAY_PID="$(lsof -ti ":${GATEWAY_PORT}" 2>/dev/null | head -n1 || true)"
 BACKEND_PID="$(lsof -ti ":${BACKEND_PORT}" 2>/dev/null | head -n1 || true)"
 FRONTEND_PID="$(lsof -ti ":${FRONTEND_PORT}" 2>/dev/null | head -n1 || true)"
 
@@ -228,6 +275,11 @@ if [[ "$SIDECAR_OK" -eq 1 ]]; then
   echo "    Sidecar:  RUNNING  pid=${SIDECAR_PID}  ws://127.0.0.1:${SIDECAR_PORT}  log=${SIDECAR_LOG}"
 else
   echo "    Sidecar:  NOT RUNNING (optional -- see ${SIDECAR_LOG} if this is unexpected)"
+fi
+if [[ "$GATEWAY_OK" -eq 1 ]]; then
+  echo "    Gateway:  RUNNING  pid=${GATEWAY_PID}  http://127.0.0.1:${GATEWAY_PORT}  log=${GATEWAY_LOG}"
+else
+  echo "    Gateway:  NOT RUNNING (Python fallback pool active -- see ${GATEWAY_LOG} if unexpected)"
 fi
 if [[ "$BACKEND_OK" -eq 1 ]]; then
   echo "    Backend:  RUNNING  pid=${BACKEND_PID}  http://localhost:${BACKEND_PORT}  log=${BACKEND_LOG}"

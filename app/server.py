@@ -29,15 +29,17 @@ import json as json_module
 
 import httpx
 import uvicorn
-from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
+from pipecat.transports.websocket.fastapi import FastAPIWebsocketTransport
 from pipecat.workers.runner import WorkerRunner
 
 from app.config import Settings, load_settings
+from app.gateway_client import fetch_gateway_pool_status, reload_gateway_pool
 from app.model_providers import (
     apply_partial_update as apply_providers_partial_update,
     effective_providers_payload,
@@ -67,16 +69,27 @@ from app.model_settings import (
     load_model_settings,
     save_model_settings,
 )
-from app.providers import select_engine, stt_provider_name, tts_provider_name
+from app.providers import (
+    select_engine,
+    stt_priority_order,
+    stt_provider_name,
+    tts_priority_order,
+    tts_provider_name,
+)
 from app.realtime.browser_wire import (
     BROWSER_ONLY_EVENT_TYPES,
     browser_message_for_media_event,
     browser_message_for_sidecar_event,
 )
+from app.realtime.device_wire import DeviceWebSocketSerializer, is_device_authorized
 from app.realtime.event_bridge import SidecarEventBridge
 from app.realtime.queueing import priority_for_event
 from app.realtime.speech_queue import SpeechQueue, speech_request_from_directive
-from app.realtime.media_pipeline import build_media_pipeline, build_pipeline_worker
+from app.realtime.media_pipeline import (
+    build_device_websocket_worker,
+    build_media_pipeline,
+    build_pipeline_worker,
+)
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -270,6 +283,8 @@ async def agent_runtime_status() -> dict:
             "engine": _resolved_engine,
             "stt_provider": stt_provider_name(_startup_settings),
             "tts_provider": tts_provider_name(_startup_settings),
+            "stt_pool": stt_priority_order(_startup_settings),
+            "tts_pool": tts_priority_order(_startup_settings),
             "active_connections": len(pcs_map),
         },
         "sidecar": {
@@ -864,7 +879,12 @@ async def get_model_providers() -> dict:
     app/model_providers.py's `effective_providers_payload`).
     """
     settings = load_settings()
-    return effective_providers_payload(settings)
+    payload = effective_providers_payload(settings)
+    if settings.model_gateway_enabled and settings.model_gateway_url:
+        gw_status = await fetch_gateway_pool_status(settings.model_gateway_url)
+        if gw_status is not None:
+            payload["gateway"] = gw_status
+    return payload
 
 
 @app.put("/api/model-providers")
@@ -879,7 +899,90 @@ async def put_model_providers(request: dict) -> dict:
     current = load_model_providers()
     updated = apply_providers_partial_update(current, request)
     save_model_providers(updated)
-    return effective_providers_payload(settings)
+    if settings.model_gateway_enabled and settings.model_gateway_url:
+        await reload_gateway_pool(settings.model_gateway_url)
+    return await get_model_providers()
+
+
+def _create_session_event_sink(
+    bridge: SidecarEventBridge | None,
+    send_client_message,
+):
+    """Build an event_sink shared by WebRTC and device WebSocket pipelines."""
+    last_final_text = ""
+    last_final_at = 0.0
+    dedup_window_s = 3.0
+
+    async def event_sink(event) -> None:
+        nonlocal last_final_text, last_final_at
+        if event.type == "voice.transcript.final":
+            text = event.payload.get("text", "")
+            now = time.monotonic()
+            if text and text == last_final_text and (now - last_final_at) < dedup_window_s:
+                logger.info(f"[dedup] dropped duplicate transcript: {text}")
+                return
+            last_final_text = text
+            last_final_at = now
+            logger.info(f"[subtitles] USER -> agent: {text}")
+            with contextlib.suppress(Exception):
+                await send_client_message(
+                    {
+                        "type": "user.transcript",
+                        "text": text,
+                        "timestamp": event.timestamp,
+                    }
+                )
+        browser_message = browser_message_for_media_event(event)
+        if browser_message is not None:
+            with contextlib.suppress(Exception):
+                await send_client_message(browser_message)
+        if bridge is not None and event.type not in BROWSER_ONLY_EVENT_TYPES:
+            await bridge.send(event, priority_for_event(event))
+
+    return event_sink
+
+
+def _start_sidecar_forwarder(
+    bridge: SidecarEventBridge | None,
+    speech_queue: SpeechQueue | None,
+    send_client_message,
+) -> asyncio.Task[None] | None:
+    """Forward sidecar TTS directives and lifecycle events to one client session."""
+    if not bridge or speech_queue is None:
+        return None
+
+    async def _forward_sidecar_events() -> None:
+        try:
+            async for event in bridge.events():
+                if event.type == "voice.speech.enqueue":
+                    raw_text = event.payload.get("text")
+                    if isinstance(raw_text, str) and raw_text:
+                        text = raw_text
+                        logger.info(f"[subtitles] AGENT -> TTS: {text[:100]}")
+                        raw_task_id = event.task_id or event.payload.get("task_id")
+                        task_id = raw_task_id if isinstance(raw_task_id, str) else "unknown"
+                        raw_kind = event.payload.get("kind")
+                        directive_kind = raw_kind if isinstance(raw_kind, str) else None
+                        await speech_queue.enqueue(
+                            speech_request_from_directive(text, task_id, directive_kind),
+                        )
+                        with contextlib.suppress(Exception):
+                            await send_client_message(
+                                {
+                                    "type": "agent.transcript",
+                                    "text": text,
+                                    "task_id": event.task_id,
+                                    "timestamp": event.timestamp,
+                                }
+                            )
+                wire = browser_message_for_sidecar_event(event)
+                if wire is not None:
+                    with contextlib.suppress(Exception):
+                        await send_client_message(wire)
+        except Exception as exc:
+            logger.warning(f"Sidecar event forwarder stopped: {exc}")
+
+    return asyncio.create_task(_forward_sidecar_events())
 
 
 async def run_bot(
@@ -893,46 +996,10 @@ async def run_bot(
     bridge = app.state.event_bridge
     logger.info(f"Event bridge: {bridge}, connected: {bridge.is_connected if bridge else 'N/A'}")
 
-    # Dedup window for STT finals: streaming STT (esp. after VAD stop) can
-    # emit the same final transcript twice within milliseconds. The same
-    # text within this window is treated as one utterance -- otherwise the
-    # agent gets asked the same question twice and the user hears a double
-    # reply. Per-connection state; resets on reconnect.
-    _last_final_text = ""
-    _last_final_at = 0.0
-    _DEDUP_WINDOW_S = 3.0
+    async def _send_webrtc_message(message: dict) -> None:
+        webrtc_connection.send_app_message(message)
 
-    async def event_sink(event) -> None:
-        nonlocal _last_final_text, _last_final_at
-        # Echo the user's STT transcript back to the page for the input
-        # subtitle stream, then forward it to the sidecar as-is.
-        if event.type == "voice.transcript.final":
-            text = event.payload.get("text", "")
-            now = time.monotonic()
-            if text and text == _last_final_text and (now - _last_final_at) < _DEDUP_WINDOW_S:
-                logger.info(f"[dedup] dropped duplicate transcript: {text}")
-                return
-            _last_final_text = text
-            _last_final_at = now
-            logger.info(f"[subtitles] USER -> agent: {text}")
-            try:
-                webrtc_connection.send_app_message({
-                    "type": "user.transcript",
-                    "text": text,
-                    "timestamp": event.timestamp,
-                })
-            except Exception:
-                pass
-        # Turn-taking signals (user/agent speaking, partial text, barge-in)
-        # drive the client's live voice state.
-        browser_message = browser_message_for_media_event(event)
-        if browser_message is not None:
-            try:
-                webrtc_connection.send_app_message(browser_message)
-            except Exception:
-                pass
-        if bridge is not None and event.type not in BROWSER_ONLY_EVENT_TYPES:
-            await bridge.send(event, priority_for_event(event))
+    event_sink = _create_session_event_sink(bridge, _send_webrtc_message)
 
     speech_queue_holder: list[SpeechQueue] = []
     worker = build_pipeline_worker(
@@ -940,59 +1007,108 @@ async def run_bot(
         speech_queue_sink=speech_queue_holder,
     )
     speech_queue = speech_queue_holder[0] if speech_queue_holder else None
-
-    forwarder_task: asyncio.Task[None] | None = None
-    if bridge and speech_queue is not None:
-        async def _forward_sidecar_events() -> None:
-            try:
-                async for event in bridge.events():
-                    if event.type == "voice.speech.enqueue":
-                        raw_text = event.payload.get("text")
-                        if isinstance(raw_text, str) and raw_text:
-                            text = raw_text
-                            logger.info(f"[subtitles] AGENT -> TTS: {text[:100]}")
-                            raw_task_id = event.task_id or event.payload.get("task_id")
-                            task_id = raw_task_id if isinstance(raw_task_id, str) else "unknown"
-                            raw_kind = event.payload.get("kind")
-                            directive_kind = raw_kind if isinstance(raw_kind, str) else None
-                            await speech_queue.enqueue(
-                                speech_request_from_directive(text, task_id, directive_kind),
-                            )
-                            try:
-                                webrtc_connection.send_app_message({
-                                    "type": "agent.transcript",
-                                    "text": text,
-                                    "task_id": event.task_id,
-                                    "timestamp": event.timestamp,
-                                })
-                            except Exception:
-                                pass
-                    # Task lifecycle, topic and ecology events drive the
-                    # client's task list and status; see browser_wire.py.
-                    wire = browser_message_for_sidecar_event(event)
-                    if wire is not None:
-                        try:
-                            webrtc_connection.send_app_message(wire)
-                        except Exception:
-                            pass
-            except Exception as exc:
-                logger.warning(f"Sidecar event forwarder stopped: {exc}")
-        forwarder_task = asyncio.create_task(_forward_sidecar_events())
+    forwarder_task = _start_sidecar_forwarder(bridge, speech_queue, _send_webrtc_message)
 
     @webrtc_connection.event_handler("closed")
     async def _on_closed(connection: SmallWebRTCConnection) -> None:
         logger.info(f"[conn:{conn_id}] Connection closed, cancelling pipeline worker")
         if forwarder_task is not None:
             forwarder_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await forwarder_task
-            except asyncio.CancelledError:
-                pass
         await worker.cancel()
 
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
     await runner.run()
+
+
+@app.websocket("/ws/device")
+async def device_ws(websocket: WebSocket) -> None:
+    """Hardware voice terminal WebSocket endpoint (16 kHz PCM16 + JSON control/events)."""
+    settings = load_settings()
+    if not is_device_authorized(websocket, settings.device_token):
+        await websocket.close(code=1008)
+        return
+
+    await websocket.accept()
+    conn_id = f"dev-{secrets.token_hex(4)}"
+    requested_mode = websocket.query_params.get("turn_mode", "manual").strip().lower()
+    turn_mode = requested_mode if requested_mode in ("manual", "auto") else "manual"
+    logger.info(f"[conn:{conn_id}] Hardware device connected (turn_mode={turn_mode})")
+
+    send_lock = asyncio.Lock()
+
+    async def _send_ws_json(message: dict) -> None:
+        async with send_lock:
+            await websocket.send_text(json_module.dumps(message, ensure_ascii=False))
+
+    speech_queue_holder: list[SpeechQueue] = []
+    transport_holder: list[FastAPIWebsocketTransport] = []
+
+    async def _on_control_message(payload: dict) -> None:
+        msg_type = payload.get("type")
+        if msg_type == "hello":
+            await _send_ws_json(
+                {
+                    "type": "welcome",
+                    "session_id": conn_id,
+                    "turn_mode": turn_mode,
+                    "audio": {
+                        "format": "pcm_s16le",
+                        "sample_rate": 16000,
+                        "channels": 1,
+                        "frame_ms": 20,
+                    },
+                }
+            )
+        elif msg_type == "ping":
+            await _send_ws_json({"type": "pong"})
+        elif msg_type == "interrupt":
+            if speech_queue_holder:
+                await speech_queue_holder[0].cancel_current("user_interrupt")
+
+    serializer = DeviceWebSocketSerializer(
+        sample_rate=16000,
+        num_channels=1,
+        on_control_message=_on_control_message,
+    )
+    bridge = app.state.event_bridge
+    event_sink = _create_session_event_sink(bridge, _send_ws_json)
+    worker = build_device_websocket_worker(
+        websocket,
+        settings,
+        serializer,
+        agent_link=None,
+        event_sink=event_sink,
+        speech_queue_sink=speech_queue_holder,
+        transport_sink=transport_holder,
+        turn_mode=turn_mode,
+    )
+    speech_queue = speech_queue_holder[0] if speech_queue_holder else None
+    forwarder_task = _start_sidecar_forwarder(bridge, speech_queue, _send_ws_json)
+
+    async def _cleanup() -> None:
+        if forwarder_task is not None:
+            forwarder_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await forwarder_task
+        await worker.cancel()
+
+    if transport_holder:
+        @transport_holder[0].event_handler("on_client_disconnected")
+        async def _on_device_disconnected(_transport, _ws) -> None:
+            logger.info(f"[conn:{conn_id}] Hardware device disconnected")
+            await _cleanup()
+
+    runner = WorkerRunner(handle_sigint=False)
+    await runner.add_workers(worker)
+    try:
+        await runner.run()
+    except WebSocketDisconnect:
+        logger.info(f"[conn:{conn_id}] Hardware WebSocket disconnected")
+    finally:
+        await _cleanup()
 
 
 @app.post("/api/offer")

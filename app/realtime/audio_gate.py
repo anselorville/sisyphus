@@ -29,7 +29,12 @@ class MicStateFrame(DataFrame):
     open: bool = False
 
 
-MIC_CLOSE_AUDIO_GRACE_SECONDS = 0.2
+@dataclass
+class DiscardTurnAudioFrame(DataFrame):
+    """Discard buffered audio/text for the current unfinalized manual mic turn."""
+
+
+MIC_CLOSE_AUDIO_GRACE_SECONDS = 0.08
 
 
 class MicGateProcessor(FrameProcessor):
@@ -60,19 +65,25 @@ class MicGateProcessor(FrameProcessor):
 
         if isinstance(frame, InputTransportMessageFrame) and self._is_mic_message(frame):
             open_requested = bool(frame.message.get("open"))
+            discard_requested = bool(frame.message.get("discard"))
             if open_requested and not self._mic_open:
                 self._mic_open = True
                 await self._cancel_pending_close()
                 await self.push_frame(MicStateFrame(open=True), direction)
                 await self.push_frame(VADUserStartedSpeakingFrame(), direction)
                 await self.push_frame(UserStartedSpeakingFrame(), direction)
-            elif not open_requested and self._mic_open:
+            elif not open_requested:
+                was_active = self._mic_open or (self._pending_close is not None)
                 self._mic_open = False
                 await self._cancel_pending_close()
-                await self.push_frame(MicStateFrame(open=False), direction)
-                self._pending_close = asyncio.ensure_future(
-                    self._emit_stop_after_grace(direction)
-                )
+                if was_active:
+                    await self.push_frame(MicStateFrame(open=False), direction)
+                    if discard_requested:
+                        await self.push_frame(DiscardTurnAudioFrame(), direction)
+                    else:
+                        self._pending_close = asyncio.ensure_future(
+                            self._emit_stop_after_grace(direction)
+                        )
             return
 
         if (

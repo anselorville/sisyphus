@@ -26,6 +26,12 @@ def test_a_keyless_provider_needs_no_env_var() -> None:
     assert ("Edge TTS", None, "speech output") in needs
 
 
+def test_mimo_tts_requires_its_own_key() -> None:
+    needs = doctor.required_keys("zhipu", "mimo", "deepseek")
+
+    assert ("Xiaomi MiMo TTS", "MIMO_API_KEY", "speech output") in needs
+
+
 def test_parses_env_files_without_exposing_comments() -> None:
     parsed = doctor.load_env(Path(__file__).parent / "nonexistent.env")
     assert parsed == {}

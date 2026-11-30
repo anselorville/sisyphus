@@ -406,6 +406,70 @@ def _local_adapter_for(
     )
 
 
+def _mimo_speech_voice_spec(spec: AdapterSpec, model: str | None) -> AdapterSpec:
+    """Provider-aware voice field for the `mimo` cloud speech provider.
+
+    The MiMo-V2.5-TTS series' three models use the `voice` field very
+    differently (see app/mimo_tts_services.py's docstring), so the field
+    shape follows the selected model:
+
+    - `mimo-v2.5-tts` (and no model configured -- the default): a select
+      over the 9 documented preset voice ids.
+    - `mimo-v2.5-tts-voiceclone`: free text -- the field holds the
+      data-URI-encoded mp3/wav voice sample (max 10MB), not a preset id.
+    - `mimo-v2.5-tts-voicedesign`: free text and inert -- the voice is
+      designed from the user-message description (the Model Lab
+      instructions_template field), not chosen here.
+    """
+    from app.mimo_tts_services import (
+        MIMO_VOICECLONE_MODEL,
+        MIMO_VOICEDESIGN_MODEL,
+        MIMO_TTS_VOICES,
+    )
+
+    if model == MIMO_VOICEDESIGN_MODEL:
+        kind: ParameterKind = "text"
+        options: list[str] | None = None
+        help_text = (
+            "Inert for mimo-v2.5-tts-voicedesign: the voice is designed "
+            "from the Style/Delivery instructions field, not chosen here."
+        )
+    elif model == MIMO_VOICECLONE_MODEL:
+        kind = "text"
+        options = None
+        help_text = (
+            "MiMo voice-clone sample as a data:audio/mpeg;base64,... data "
+            "URI (mp3 or wav, max 10MB) -- the voice to clone."
+        )
+    else:
+        kind = "select"
+        options = list(MIMO_TTS_VOICES)
+        help_text = (
+            "MiMo preset voice id (e.g. 冰糖, Mia; mimo_default follows the "
+            "deployment cluster's default)."
+        )
+
+    new_fields = []
+    for field_spec in spec.fields:
+        if field_spec.key == "voice":
+            new_fields.append(
+                ParameterSpec(
+                    key=field_spec.key,
+                    label=field_spec.label,
+                    kind=kind,
+                    min=field_spec.min,
+                    max=field_spec.max,
+                    step=field_spec.step,
+                    options=options,
+                    default=field_spec.default,
+                    help=help_text,
+                )
+            )
+        else:
+            new_fields.append(field_spec)
+    return AdapterSpec(id=spec.id, label=spec.label, capability=spec.capability, fields=new_fields)
+
+
 def _cloud_adapter_for(capability: Capability) -> AdapterSpec:
     """Resolve the shared cloud adapter for `capability`, with
     provider-aware dynamic voice options for speech.
@@ -414,9 +478,12 @@ def _cloud_adapter_for(capability: Capability) -> AdapterSpec:
     field becomes a select over the known MiniMax voice_id catalog (327
     system voices, see app/minimax_voices.json) instead of a free-text
     field -- same shallow-copy-don't-mutate pattern as
-    `_inject_voice_options` for the voxcpm2 voice library. Any other
-    provider (Cartesia UUIDs, OpenRouter Azure-locale ids, ...) keeps the
-    free-text field, since those vocabularies aren't enumerable here.
+    `_inject_voice_options` for the voxcpm2 voice library. When it is
+    `mimo`, the field follows the selected model (preset-voice select,
+    voiceclone data-URI free text, or inert for voicedesign -- see
+    `_mimo_speech_voice_spec`). Any other provider (Cartesia UUIDs,
+    OpenRouter Azure-locale ids, ...) keeps the free-text field, since
+    those vocabularies aren't enumerable here.
     """
     spec = _SPECS_BY_ID.get(_cloud_adapter_id(capability))
     if spec is None:
@@ -428,10 +495,16 @@ def _cloud_adapter_for(capability: Capability) -> AdapterSpec:
     if capability != "speech":
         return spec
 
-    from app.minimax_tts_services import minimax_voice_ids
     from app.model_providers import load_model_providers
 
-    if load_model_providers().cloud.speech.provider != "minimax":
+    speech = load_model_providers().cloud.speech
+
+    if speech.provider == "mimo":
+        return _mimo_speech_voice_spec(spec, speech.model)
+
+    from app.minimax_tts_services import minimax_voice_ids
+
+    if speech.provider != "minimax":
         return spec
     voices = minimax_voice_ids()
     if not voices:

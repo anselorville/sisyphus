@@ -196,6 +196,7 @@ mock），用 macOS `say` 生成一段已知中文语音作为基准，并把 TT
 | **MiniMax `speech-2.8-hd`** | ✅ **可用（推荐）** | 10-18 曾因配额返回 `2056`，10-24 已恢复。一句话合成 **0.4–0.7 s**；中文回喂 ASR 可懂（`您好，今天天气怎么样？…`），英文逐字正确 |
 | Edge TTS | ❌ 不可用 | Microsoft 端点返回 403（`Invalid response status`） |
 | VoxCPM2-CUDA（LAN） | ❌ 当前不可达 | `http://192.168.2.128:8765` 连接失败（服务未启动/不在线） |
+| Xiaomi MiMo `mimo-v2.5-tts` 系列 | ⏳ 已接入、待实测 | 2026-11-19 接入 provider 池（`app/mimo_tts_services.py`，`MIMO_API_KEY`，计费限时免费）。流式 pcm16（24kHz mono）、chat-completions 形态；契约取自官方文档，尚未在本机用真实 key 验证延迟与听感 |
 
 ### 文本 LLM
 

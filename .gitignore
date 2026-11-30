@@ -91,3 +91,6 @@ output/
 # Ad-hoc scratch validation scripts that contain pasted live API keys.
 # Never commit these; rotate the key if they were ever shared.
 tests/validate/
+
+# Rust model-gateway build artifacts
+model-gateway/target/

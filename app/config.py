@@ -62,6 +62,12 @@ class Settings:
     # persistent-connection streaming, measured ~0.2-0.3s per-utterance
     # time-to-first-audio from this machine).
     minimax_api_key: str
+    # Xiaomi MiMo first-party speech-synthesis API (see
+    # app/mimo_tts_services.py -- OpenAI-compatible chat-completions
+    # transport, streaming pcm16). Docs: billing 限时免费 at time of
+    # writing. Only required when the Model Provider UI selects the
+    # "mimo" speech provider.
+    mimo_api_key: str
     webrtc_host: str
     webrtc_port: int
 
@@ -151,6 +157,16 @@ class Settings:
     voxcpm2_cuda_cfg_value: float
     voxcpm2_cuda_inference_timesteps: int
     voxcpm2_cuda_voice_design: str
+    # Optional shared bearer/query token for hardware WebSocket devices (/ws/device).
+    # Empty means LAN-open (no token required).
+    device_token: str = ""
+    # Priority-ordered provider fallback pools (optional CSV env overrides).
+    tts_provider_priority: tuple[str, ...] = ()
+    asr_provider_priority: tuple[str, ...] = ()
+    # Rust model-gateway sidecar (low-latency warm WS/HTTP2 pool + hedged failover).
+    model_gateway_url: str = "http://127.0.0.1:7870"
+    model_gateway_enabled: bool = True
+    model_routing_profile: str = "zh-en-mixed"
 
 
 def _parse_bool_env(name: str) -> bool:
@@ -264,6 +280,7 @@ def load_settings() -> Settings:
         deepseek_api_key=os.environ.get("DEEPSEEK_API_KEY", ""),
         deepseek_text_models=_parse_csv_env("DEEPSEEK_TEXT_MODELS"),
         minimax_api_key=os.environ.get("MINIMAX_API_KEY", ""),
+        mimo_api_key=os.environ.get("MIMO_API_KEY", ""),
         webrtc_host=os.environ.get("WEBRTC_HOST", "0.0.0.0"),
         webrtc_port=webrtc_port,
         engine=engine,
@@ -321,4 +338,12 @@ def load_settings() -> Settings:
             "VOXCPM2_CUDA_VOICE_DESIGN",
             "一位沉稳的男性，声音清晰自然，音色稳定",
         ).strip(),
+        device_token=os.environ.get("SISYPHUS_DEVICE_TOKEN", "").strip(),
+        tts_provider_priority=tuple(_parse_csv_env("TTS_PROVIDER_PRIORITY")),
+        asr_provider_priority=tuple(_parse_csv_env("ASR_PROVIDER_PRIORITY")),
+        model_gateway_url=os.environ.get("MODEL_GATEWAY_URL", "http://127.0.0.1:7870").strip().rstrip("/"),
+        model_gateway_enabled=os.environ.get("MODEL_GATEWAY_ENABLED", "true").strip().lower()
+        not in ("0", "false", "no", "off"),
+        model_routing_profile=os.environ.get("MODEL_ROUTING_PROFILE", "zh-en-mixed").strip()
+        or "zh-en-mixed",
     )

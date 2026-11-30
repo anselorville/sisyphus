@@ -16,6 +16,8 @@ from pipecat.turns.user_start.base_user_turn_start_strategy import BaseUserTurnS
 from pipecat.turns.user_stop.base_user_turn_stop_strategy import BaseUserTurnStopStrategy
 
 
+from .audio_gate import DiscardTurnAudioFrame
+
 _SENTENCE_END_RE = re.compile(r"[。！？!?]+")
 
 # Maximum extra wait for an unpunctuated final STT fragment. This delay sits
@@ -192,6 +194,13 @@ class SemanticBufferProcessor(FrameProcessor):
                 # it the chance to join the held fragment before releasing it.
                 await self._cancel_flush_timer()
                 self._start_flush_timer(direction, self._flush_timeout + self._segment_wait)
+            await self.push_frame(frame, direction)
+            return
+
+        if isinstance(frame, DiscardTurnAudioFrame):
+            self._user_speaking = False
+            await self._cancel_flush_timer()
+            self._buffer = ""
             await self.push_frame(frame, direction)
             return
 

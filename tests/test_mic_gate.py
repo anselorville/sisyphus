@@ -11,7 +11,7 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection
 
-from app.realtime.audio_gate import MicGateProcessor, MicStateFrame
+from app.realtime.audio_gate import DiscardTurnAudioFrame, MicGateProcessor, MicStateFrame
 
 
 class CapturingMicGate(MicGateProcessor):
@@ -78,6 +78,29 @@ class MicGateProcessorTests(unittest.IsolatedAsyncioTestCase):
             frame for frame in processor.emitted if isinstance(frame, InputAudioRawFrame)
         ]
         self.assertEqual([frame.audio for frame in audio_frames], [b"tail", b"\x00" * 5])
+
+    async def test_mic_close_with_discard_skips_stop_frames_and_emits_discard(self) -> None:
+        processor = CapturingMicGate()
+        await processor.process_frame(
+            InputTransportMessageFrame(message={"type": "mic", "open": True}),
+            FrameDirection.DOWNSTREAM,
+        )
+        await processor.process_frame(
+            InputTransportMessageFrame(message={"type": "mic", "open": False, "discard": True}),
+            FrameDirection.DOWNSTREAM,
+        )
+        await asyncio.sleep(0.15)
+
+        self.assertEqual(
+            [type(frame) for frame in processor.emitted],
+            [
+                MicStateFrame,
+                VADUserStartedSpeakingFrame,
+                UserStartedSpeakingFrame,
+                MicStateFrame,
+                DiscardTurnAudioFrame,
+            ],
+        )
 
 
 if __name__ == "__main__":

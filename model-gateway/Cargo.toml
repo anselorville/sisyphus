@@ -1,0 +1,21 @@
+[package]
+name = "sisyphus-model-gateway"
+version = "0.1.0"
+edition = "2024"
+description = "Low-latency Rust model gateway with warm connection pooling, Mandarin/efficiency ranking, and hedged failover for Sisyphus ASR & TTS."
+
+[dependencies]
+axum = "0.8"
+base64 = "0.22"
+bytes = "1"
+dotenvy = "0.15"
+futures-util = "0.3"
+hex = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "stream", "multipart", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

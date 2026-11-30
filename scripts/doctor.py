@@ -32,6 +32,7 @@ ICON = {OK: "✓", WARN: "!", FAIL: "✗"}
 # provider id -> (human label, env var that must be set). None = needs no key.
 ASR_KEYS = {
     "minimax": ("MiniMax ASR", "MINIMAX_API_KEY"),
+    "mimo": ("Xiaomi MiMo ASR", "MIMO_API_KEY"),
     "zhipu": ("Zhipu GLM ASR", "GLM_API_KEY"),
     "assemblyai": ("AssemblyAI", "ASSEMBLYAI_API_KEY"),
     "deepgram": ("Deepgram", "DEEPGRAM_API_KEY"),
@@ -39,6 +40,7 @@ ASR_KEYS = {
 }
 TTS_KEYS = {
     "minimax": ("MiniMax TTS", "MINIMAX_API_KEY"),
+    "mimo": ("Xiaomi MiMo TTS", "MIMO_API_KEY"),
     "cartesia": ("Cartesia TTS", "CARTESIA_API_KEY"),
     "openrouter": ("OpenRouter TTS", "OPENROUTER_API_KEY"),
     "edge_tts": ("Edge TTS", None),
@@ -50,7 +52,7 @@ LLM_KEYS = {
     "openrouter": ("OpenRouter", "OPENROUTER_API_KEY"),
     "openai": ("OpenAI", "OPENAI_API_KEY"),
 }
-PORTS = {"sidecar": 8765, "backend": 7860, "frontend": 1420}
+PORTS = {"sidecar": 8765, "gateway": 7870, "backend": 7860, "frontend": 1420}
 
 
 @dataclass
@@ -199,6 +201,32 @@ async def live_checks(env: dict[str, str]) -> list[Check]:
             checks.append(Check(OK if first.get("event") == "connected_success" else FAIL, "MiniMax key", first.get("event", "no event")))
         except Exception as exc:
             checks.append(Check(FAIL, "MiniMax key", f"{type(exc).__name__}: {exc}"))
+    key = env.get("MIMO_API_KEY") or os.environ.get("MIMO_API_KEY")
+    if key:
+        try:
+            explicit_base = (env.get("MIMO_BASE_URL") or os.environ.get("MIMO_BASE_URL") or "").strip().rstrip("/")
+            mimo_base = explicit_base or (
+                "https://token-plan-cn.xiaomimimo.com/v1"
+                if key.strip().startswith("tp-")
+                else "https://api.xiaomimimo.com/v1"
+            )
+            async with httpx.AsyncClient(timeout=15) as client:
+                response = await client.get(
+                    f"{mimo_base}/models",
+                    headers={"Authorization": f"Bearer {key}"},
+                )
+            if response.status_code == 200:
+                checks.append(Check(OK, "Xiaomi MiMo key", "accepted"))
+            elif response.status_code in (401, 403):
+                checks.append(Check(FAIL, "Xiaomi MiMo key", f"HTTP {response.status_code} (key rejected)"))
+            else:
+                # A valid key may still get a non-200 here: whether MiMo
+                # implements the OpenAI-style /models listing is unverified
+                # (the docs only exercise /chat/completions), so anything
+                # other than an auth rejection stays a warning, not FAIL.
+                checks.append(Check(WARN, "Xiaomi MiMo reachable", f"HTTP {response.status_code} (auth unconfirmed; /models listing unverified)"))
+        except Exception as exc:
+            checks.append(Check(WARN, "Xiaomi MiMo reachable", f"{type(exc).__name__}: {exc}"))
     return checks
 
 

@@ -41,15 +41,18 @@ def _consume_result(task: asyncio.Task) -> None:
         task.exception()
 
 
+_SYNTH_DONE = object()
+
+
 class _AudioCollector(FrameProcessor):
-    def __init__(self) -> None:
+    def __init__(self, chunk_queue: asyncio.Queue[TTSAudioRawFrame | object]) -> None:
         super().__init__()
-        self.chunks: list[TTSAudioRawFrame] = []
+        self._chunk_queue = chunk_queue
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         if isinstance(frame, TTSAudioRawFrame):
-            self.chunks.append(frame)
+            self._chunk_queue.put_nowait(frame)
         await self.push_frame(frame, direction)
 
 
@@ -66,15 +69,8 @@ class StandaloneTTS:
         self._sample_rate = sample_rate
 
     async def run_tts(self, text: str, context_id: str) -> AsyncIterator[TTSAudioRawFrame]:
-        for chunk in await self._synthesize(text):
-            yield chunk
-
-    async def stop(self, frame: object) -> None:
-        # Nothing outlives a single utterance, so there is nothing to release.
-        return None
-
-    async def _synthesize(self, text: str) -> list[TTSAudioRawFrame]:
-        collector = _AudioCollector()
+        chunk_queue: asyncio.Queue[TTSAudioRawFrame | object] = asyncio.Queue()
+        collector = _AudioCollector(chunk_queue)
         worker = PipelineWorker(
             Pipeline([self._service_factory(), collector]),
             cancel_on_idle_timeout=False,
@@ -83,17 +79,16 @@ class StandaloneTTS:
         runner = WorkerRunner(handle_sigint=False)
         await runner.add_workers(worker)
 
-        async def feed() -> None:
+        run_task = asyncio.ensure_future(runner.run())
+        run_task.add_done_callback(lambda _t: chunk_queue.put_nowait(_SYNTH_DONE))
+        try:
             await worker.queue_frame(TTSSpeakFrame(text))
             await worker.queue_frame(EndFrame())
-
-        run_task = asyncio.ensure_future(runner.run())
-        try:
-            await feed()
-            # asyncio.wait, not `await run_task`: the pipecat runner swallows a
-            # cancellation delivered to it, which would make our own cancel
-            # (barge-in) vanish; wait() leaves the runner alone and raises.
-            await asyncio.wait({run_task})
+            while True:
+                item = await chunk_queue.get()
+                if item is _SYNTH_DONE:
+                    break
+                yield item  # type: ignore[misc]
             run_task.result()
         except asyncio.CancelledError:
             # Barge-in: give control back at once and leave the mini pipeline
@@ -104,4 +99,7 @@ class StandaloneTTS:
             # reliably unwind when cancelled mid-request.
             run_task.add_done_callback(_consume_result)
             raise
-        return collector.chunks
+
+    async def stop(self, frame: object) -> None:
+        # Nothing outlives a single utterance, so there is nothing to release.
+        return None

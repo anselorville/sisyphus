@@ -39,7 +39,19 @@ from typing import Any, Literal
 from loguru import logger
 
 from app.config import Settings
+from app.mimo_stt_services import MIMO_ASR_MODEL
+from app.mimo_tts_services import MIMO_TTS_MODELS
 from app.minimax_stt_services import MINIMAX_ASR_MODEL
+from app.provider_pool import (
+    DEFAULT_SPEECH_PRIORITY,
+    DEFAULT_TRANSCRIPTION_PRIORITY,
+    SPEECH_POOL_HEALTH,
+    TRANSCRIPTION_POOL_HEALTH,
+    RoutingPolicy,
+    RoutingWeights,
+    is_provider_configured,
+    merge_priority_order,
+)
 from app.voxcpm_tts_services import VOXCPM2_CUDA_DEFAULT_MODEL, VOXCPM2_CUDA_PROVIDER
 from app.zhipu_services import ZHIPU_ASR_DEFAULT_MODEL
 
@@ -69,8 +81,8 @@ AVAILABLE_LOCAL_ENGINES: tuple[str, ...] = ("omlx",)
 # module implements), never a real dispatch target today.
 CAPABILITY_PROVIDERS: dict[ModelCapability, tuple[str, ...]] = {
     "text": ("deepseek", "anthropic", "openrouter"),
-    "speech": ("minimax", "edge_tts", "cartesia", "openrouter", VOXCPM2_CUDA_PROVIDER),
-    "transcription": ("zhipu", "minimax", "assemblyai", "deepgram", "openrouter"),
+    "speech": ("minimax", "mimo", "edge_tts", "cartesia", "openrouter", VOXCPM2_CUDA_PROVIDER),
+    "transcription": ("zhipu", "minimax", "mimo", "assemblyai", "deepgram", "openrouter"),
     "omni": (),
 }
 
@@ -174,6 +186,7 @@ class CloudCapabilityConfig:
 
     provider: str | None = None
     model: str | None = None
+    priority: list[str] | None = None
 
 
 def _default_openrouter_capability() -> CloudCapabilityConfig:
@@ -218,6 +231,7 @@ class ModelProviders:
     mode: ModelProviderMode = "cloud"
     local: LocalProviderConfig = field(default_factory=LocalProviderConfig)
     cloud: CloudProviderConfig = field(default_factory=CloudProviderConfig)
+    routing: RoutingPolicy = field(default_factory=RoutingPolicy)
 
 
 # --------------------------------------------------------------------------
@@ -298,10 +312,20 @@ def load_model_providers() -> ModelProviders:
             return default_factory()
         provider = data.get("provider")
         model = data.get("model")
+        raw_priority = data.get("priority")
+        priority = (
+            [p for p in raw_priority if isinstance(p, str) and p]
+            if isinstance(raw_priority, list)
+            else None
+        )
         return CloudCapabilityConfig(
             provider=provider if isinstance(provider, str) else None,
             model=model if isinstance(model, str) else None,
+            priority=priority,
         )
+
+    routing_raw = raw.get("routing")
+    routing = _parse_routing_policy(routing_raw) if isinstance(routing_raw, dict) else RoutingPolicy()
 
     return ModelProviders(
         mode=mode,
@@ -316,6 +340,38 @@ def load_model_providers() -> ModelProviders:
             # accidental write).
             omni=CloudCapabilityConfig(),
         ),
+        routing=routing,
+    )
+
+
+def _parse_routing_policy(raw: dict[str, Any]) -> RoutingPolicy:
+    base = RoutingPolicy()
+    profile = raw.get("profile") if isinstance(raw.get("profile"), str) and raw["profile"] else base.profile
+    strategy = raw.get("strategy") if isinstance(raw.get("strategy"), str) and raw["strategy"] else base.strategy
+
+    def _int_field(key: str, default: int) -> int:
+        val = raw.get(key)
+        return int(val) if isinstance(val, (int, float)) and val >= 0 else default
+
+    weights = None
+    if isinstance(raw.get("weights"), dict):
+        w = raw["weights"]
+        weights = RoutingWeights(
+            mandarin_fit=float(w.get("mandarin_fit", 0.45)),
+            efficiency=float(w.get("efficiency", 0.40)),
+            priority=float(w.get("priority", 0.15)),
+        )
+    prefs = raw.get("provider_preferences")
+    return RoutingPolicy(
+        profile=profile,
+        strategy=strategy,
+        hedge_after_tts_ms=_int_field("hedge_after_tts_ms", base.hedge_after_tts_ms),
+        hedge_after_asr_ms=_int_field("hedge_after_asr_ms", base.hedge_after_asr_ms),
+        attempt_timeout_tts_ms=_int_field("attempt_timeout_tts_ms", base.attempt_timeout_tts_ms),
+        attempt_timeout_asr_ms=_int_field("attempt_timeout_asr_ms", base.attempt_timeout_asr_ms),
+        warm_pool_size=_int_field("warm_pool_size", base.warm_pool_size),
+        weights=weights,
+        provider_preferences=prefs if isinstance(prefs, dict) else {},
     )
 
 
@@ -328,6 +384,17 @@ def save_model_providers(providers: ModelProviders) -> None:
     path = _providers_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = asdict(providers)
+    cloud = payload.get("cloud")
+    if isinstance(cloud, dict):
+        for cap_cfg in cloud.values():
+            if isinstance(cap_cfg, dict) and cap_cfg.get("priority") is None:
+                cap_cfg.pop("priority", None)
+    routing_raw = payload.get("routing")
+    if isinstance(routing_raw, dict):
+        if routing_raw.get("weights") is None:
+            routing_raw.pop("weights", None)
+        if not routing_raw.get("provider_preferences"):
+            routing_raw.pop("provider_preferences", None)
     path.write_text(json.dumps(payload, indent=2) + "\n")
 
 
@@ -359,9 +426,19 @@ def apply_partial_update(current: ModelProviders, partial: dict[str, Any]) -> Mo
                 return current_cap
             provider = updates.get("provider", current_cap.provider)
             model = updates.get("model", current_cap.model)
+            if "priority" in updates:
+                raw_priority = updates["priority"]
+                priority = (
+                    [p for p in raw_priority if isinstance(p, str) and p]
+                    if isinstance(raw_priority, list)
+                    else None
+                )
+            else:
+                priority = current_cap.priority
             return CloudCapabilityConfig(
                 provider=provider if isinstance(provider, str) or provider is None else current_cap.provider,
                 model=model if isinstance(model, str) or model is None else current_cap.model,
+                priority=priority,
             )
 
         cloud = CloudProviderConfig(
@@ -372,7 +449,16 @@ def apply_partial_update(current: ModelProviders, partial: dict[str, Any]) -> Mo
             omni=CloudCapabilityConfig(),
         )
 
-    return ModelProviders(mode=mode, local=local, cloud=cloud)
+    routing = current.routing
+    routing_partial = partial.get("routing")
+    if isinstance(routing_partial, dict):
+        merged_routing = asdict(current.routing)
+        for k, v in routing_partial.items():
+            if v is not None:
+                merged_routing[k] = v
+        routing = _parse_routing_policy(merged_routing)
+
+    return ModelProviders(mode=mode, local=local, cloud=cloud, routing=routing)
 
 
 # --------------------------------------------------------------------------
@@ -416,6 +502,11 @@ def available_models(settings: Settings, capability: ModelCapability, provider: 
         return [ANTHROPIC_DEFAULT_MODEL]
     if provider == "minimax" and capability == "speech":
         return list(MINIMAX_TTS_MODELS)
+    if provider == "mimo" and capability == "speech":
+        # The MiMo-V2.5-TTS series' three documented model ids (see
+        # app/mimo_tts_services.py's docstring for the per-variant
+        # voice/streaming differences).
+        return list(MIMO_TTS_MODELS)
     if provider == "edge_tts" and capability == "speech":
         return ["auto"]
     if provider == "cartesia" and capability == "speech":
@@ -428,6 +519,8 @@ def available_models(settings: Settings, capability: ModelCapability, provider: 
         return [ASSEMBLYAI_DEFAULT_MODEL]
     if provider == "minimax" and capability == "transcription":
         return [MINIMAX_ASR_MODEL]
+    if provider == "mimo" and capability == "transcription":
+        return [MIMO_ASR_MODEL]
     if provider == "zhipu" and capability == "transcription":
         return [ZHIPU_ASR_DEFAULT_MODEL]
     if provider == "openrouter":
@@ -465,6 +558,55 @@ def available_models(settings: Settings, capability: ModelCapability, provider: 
     return []
 
 
+def resolve_capability_priority(
+    settings: Settings,
+    capability: ModelCapability,
+    providers: ModelProviders | None = None,
+) -> list[str]:
+    """Return deduplicated provider ids for `capability` in strict priority order."""
+    resolved = providers or load_model_providers()
+    if capability == "speech":
+        return merge_priority_order(
+            primary=resolved.cloud.speech.provider,
+            configured_priority=resolved.cloud.speech.priority,
+            env_priority=settings.tts_provider_priority,
+            default_priority=DEFAULT_SPEECH_PRIORITY,
+            allowed=CAPABILITY_PROVIDERS["speech"],
+        )
+    if capability == "transcription":
+        return merge_priority_order(
+            primary=resolved.cloud.transcription.provider,
+            configured_priority=resolved.cloud.transcription.priority,
+            env_priority=settings.asr_provider_priority,
+            default_priority=DEFAULT_TRANSCRIPTION_PRIORITY,
+            allowed=CAPABILITY_PROVIDERS["transcription"],
+        )
+    return list(CAPABILITY_PROVIDERS.get(capability, ()))
+
+
+def resolve_routing_policy(
+    settings: Settings,
+    providers: ModelProviders | None = None,
+) -> RoutingPolicy:
+    resolved = providers or load_model_providers()
+    policy = resolved.routing
+    if settings.model_routing_profile and settings.model_routing_profile != policy.profile:
+        # Respect explicit file profile unless env overrides away from default.
+        if os.environ.get("MODEL_ROUTING_PROFILE", "").strip():
+            return RoutingPolicy(
+                profile=settings.model_routing_profile,
+                strategy=policy.strategy,
+                hedge_after_tts_ms=policy.hedge_after_tts_ms,
+                hedge_after_asr_ms=policy.hedge_after_asr_ms,
+                attempt_timeout_tts_ms=policy.attempt_timeout_tts_ms,
+                attempt_timeout_asr_ms=policy.attempt_timeout_asr_ms,
+                warm_pool_size=policy.warm_pool_size,
+                weights=policy.weights,
+                provider_preferences=policy.provider_preferences,
+            )
+    return policy
+
+
 def effective_providers_payload(settings: Settings) -> dict[str, Any]:
     """Build the full GET/PUT response payload (see this module's docstring
     and the spec this implements -- the exact shape `client/src/hooks/
@@ -482,6 +624,7 @@ def effective_providers_payload(settings: Settings) -> dict[str, Any]:
         }
     """
     providers = load_model_providers()
+    policy = resolve_routing_policy(settings, providers)
 
     def _cloud_section(capability: ModelCapability, cap_config: CloudCapabilityConfig) -> dict[str, Any]:
         provider_ids = CAPABILITY_PROVIDERS[capability]
@@ -494,15 +637,41 @@ def effective_providers_payload(settings: Settings) -> dict[str, Any]:
                 for provider_id in provider_ids
             },
         }
+        if capability in ("speech", "transcription"):
+            priority = resolve_capability_priority(settings, capability, providers)
+            configured_pool = [
+                pid for pid in priority if is_provider_configured(settings, capability, pid)
+            ]
+            health = (
+                SPEECH_POOL_HEALTH if capability == "speech" else TRANSCRIPTION_POOL_HEALTH
+            )
+            ranked = health.rank_candidates(capability, configured_pool, policy)
+            section["priority"] = priority
+            section["configured_pool"] = configured_pool
+            section["recommended_order"] = [row["provider"] for row in ranked]
+            section["health"] = ranked
         if capability == "omni":
             section["status"] = "coming_soon"
         return section
 
+    weights = policy.effective_weights()
     return {
         "mode": providers.mode,
         "local": {
             "engine": providers.local.engine,
             "available_engines": list(AVAILABLE_LOCAL_ENGINES),
+        },
+        "routing": {
+            "profile": policy.profile,
+            "strategy": policy.strategy,
+            "weights": asdict(weights),
+            "hedge_after_tts_ms": policy.hedge_after_tts_ms,
+            "hedge_after_asr_ms": policy.hedge_after_asr_ms,
+            "attempt_timeout_tts_ms": policy.attempt_timeout_tts_ms,
+            "attempt_timeout_asr_ms": policy.attempt_timeout_asr_ms,
+            "warm_pool_size": policy.warm_pool_size,
+            "gateway_enabled": settings.model_gateway_enabled,
+            "gateway_url": settings.model_gateway_url,
         },
         "cloud": {
             "text": _cloud_section("text", providers.cloud.text),
