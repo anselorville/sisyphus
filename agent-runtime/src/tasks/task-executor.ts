@@ -330,17 +330,29 @@ export class TaskExecutor {
 
       const finalTranscriptAtMs = Date.now();
       const ackPlan = planAck(taskInfo.ack, roleId, { graceMs: this.ackGraceMs, immediateSafetyMs: this.immediateAckSafetyMs });
-      ackTimer = setTimeout(() => {
-        if (receiptDelivered || taskInfo.cancelled) return;
-        const directive = this.trafficCommander.evaluate(
-          { taskId, running: true, finalTranscriptAtMs, transcript: text, ackAction: ackPlan.action },
-          Date.now(),
-        );
-        if (directive) {
-          receiptDelivered = true;
-          this.deliverSpeech(directive, taskId, interactionId, trace);
-        }
-      }, ackPlan.delayMs);
+      // Node can fire a timer up to a millisecond before the same delay has passed on
+      // Date.now(), and the Traffic Commander's grace check reads that clock. A timer that
+      // fires early waits out the rest instead of letting the check drop this turn's ack.
+      const armAckTimer = (delayMs: number): void => {
+        ackTimer = setTimeout(() => {
+          ackTimer = undefined;
+          if (receiptDelivered || taskInfo.cancelled) return;
+          const remainingMs = finalTranscriptAtMs + ackPlan.delayMs - Date.now();
+          if (remainingMs > 0) {
+            armAckTimer(remainingMs);
+            return;
+          }
+          const directive = this.trafficCommander.evaluate(
+            { taskId, running: true, finalTranscriptAtMs, transcript: text, ackAction: ackPlan.action },
+            Date.now(),
+          );
+          if (directive) {
+            receiptDelivered = true;
+            this.deliverSpeech(directive, taskId, interactionId, trace);
+          }
+        }, delayMs);
+      };
+      armAckTimer(ackPlan.delayMs);
 
       const manifest = this.roleRegistry.get(roleId);
       if (!manifest) throw new Error(`TaskExecutor: unknown role "${roleId}"`);
