@@ -226,8 +226,12 @@ async def test_mixed_voice_task_soak_accelerated(fake_ws_server) -> None:
                 # one-shot scenario tests/realtime/test_event_bridge.py
                 # already covers.
                 await fake_ws_server.disconnect_before_ack()
-                await fake_ws_server.accept_reconnect()
+                # Re-enable acks before the bridge replays. accept_reconnect() returns
+                # once the first replayed event has reached the fake server, and an event
+                # received while acks are suppressed is never acked, so it would stay
+                # pending forever. The old connection is already closed at this point.
                 fake_ws_server._suppress_ack = False  # noqa: SLF001 -- see _force_clean_reconnect's docstring
+                await fake_ws_server.accept_reconnect()
                 reconnects_done += 1
 
             cycle += 1

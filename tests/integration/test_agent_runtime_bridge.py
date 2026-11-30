@@ -148,7 +148,15 @@ def _read_task_rows(db_path: Path, *, interaction_id: str) -> list[dict]:
         conn.close()
 
 
-async def _wait_for_task_rows(db_path: Path, *, interaction_id: str, timeout: float) -> list[dict]:
+async def _wait_for_task_rows(
+    db_path: Path, *, interaction_id: str, timeout: float, status: str | None = None
+) -> list[dict]:
+    """Poll until the interaction has task rows and, if `status` is given, every row has reached it.
+
+    The sidecar writes a task row as `pending`, then moves it through `assigned`
+    to `running` tens of milliseconds later, so returning on mere existence
+    races those writes.
+    """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     rows: list[dict] = []
@@ -157,7 +165,8 @@ async def _wait_for_task_rows(db_path: Path, *, interaction_id: str, timeout: fl
             rows = _read_task_rows(db_path, interaction_id=interaction_id)
         except sqlite3.OperationalError:
             rows = []
-        if rows or loop.time() >= deadline:
+        ready = bool(rows) and (status is None or all(row["status"] == status for row in rows))
+        if ready or loop.time() >= deadline:
             return rows
         await asyncio.sleep(0.1)
 
@@ -252,8 +261,10 @@ async def test_sidecar_crash_recovers_exactly_one_task(sidecar_built, tmp_path) 
         await _wait_until(lambda: bridge.is_connected, timeout=_RECONNECT_TIMEOUT_SECONDS)
 
         # _resend_pending() replays the still-unacked durable event as soon
-        # as the new connection is up; wait for the resulting task row.
-        rows = await _wait_for_task_rows(db_path, interaction_id=interaction_id, timeout=_RECONNECT_TIMEOUT_SECONDS)
+        # as the new connection is up; wait for the resulting task to be running.
+        rows = await _wait_for_task_rows(
+            db_path, interaction_id=interaction_id, timeout=_RECONNECT_TIMEOUT_SECONDS, status="running"
+        )
 
         assert len(rows) == 1, f"expected exactly one recovered task, got {rows!r}"
         assert rows[0]["goal"] == event.payload["text"]
