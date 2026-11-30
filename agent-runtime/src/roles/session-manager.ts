@@ -46,6 +46,7 @@ import type {
   RoleModelClassRouting,
   RoleSessionManager,
   RoleSessionUpdate,
+  RoleThinkingLevel,
 } from "./types.js";
 
 export class RoleSessionNotFoundError extends Error {
@@ -419,6 +420,8 @@ export interface DefaultPiSessionProviderOptions {
   readonly modelRuntime?: ModelRuntime;
   /** Custom tool definitions to register with each role's Pi Session. Merged with the role's built-in tools. */
   readonly customTools?: import("@earendil-works/pi-coding-agent").ToolDefinition[];
+  /** Override thinking level for all role sessions built by this provider. Default: config.thinkingLevel ("off" for low voice latency). */
+  readonly thinkingLevel?: RoleThinkingLevel;
 }
 
 /**
@@ -444,6 +447,7 @@ export function createDefaultPiSessionProvider(
   const agentDir = options.agentDir ?? getAgentDir();
   const sessionRootDir = options.sessionRootDir ?? path.join(agentDir, "roles");
   const modelRouting = options.modelRouting ?? defaultConfig.modelClassRouting;
+  const thinkingLevel = options.thinkingLevel ?? defaultConfig.thinkingLevel;
 
   let modelRuntimePromise: Promise<ModelRuntime> | undefined;
   const getModelRuntime = (): Promise<ModelRuntime> => {
@@ -478,7 +482,7 @@ export function createDefaultPiSessionProvider(
       sessionManager,
       tools: [...manifest.tools],
       customTools: options.customTools,
-      thinkingLevel: manifest.thinkingLevel,
+      thinkingLevel: thinkingLevel ?? manifest.thinkingLevel,
     });
 
     return session;

@@ -40,16 +40,14 @@ export const GENERAL_ROLE_MANIFEST: RoleManifest = Object.freeze({
   tools: ["read", "web_search", "web_fetch"],
   promptPath: GENERAL_ROLE_PROMPT_PATH,
   modelClass: "balanced",
-  thinkingLevel: "medium",
+  thinkingLevel: "off",
   lifecycle: "resident",
   routingHint: "Everyday questions, explanations, advice, planning, brainstorming, chat and small talk -- anything that needs no special tool or live information.",
 });
 
 /**
  * Code Worker: Pi's own built-in tools (see ../tools/code-tools.ts -- this
- * manifest does not reimplement them, only names the exact set). Coding
- * work benefits from the deepest model tier and thinking budget this
- * package's RoleModelClass/RoleThinkingLevel scale offers.
+ * manifest does not reimplement them, only names the exact set).
  */
 export const CODE_ROLE_PROMPT_PATH = resolveRolePromptPath("code.md");
 
@@ -59,7 +57,7 @@ export const CODE_ROLE_MANIFEST: RoleManifest = Object.freeze({
   tools: CODE_WORKER_TOOLS,
   promptPath: CODE_ROLE_PROMPT_PATH,
   modelClass: "deep",
-  thinkingLevel: "high",
+  thinkingLevel: "off",
   lifecycle: "resident",
 });
 
@@ -72,7 +70,7 @@ export const WEB_ROLE_MANIFEST: RoleManifest = Object.freeze({
   tools: ["web_search", "web_fetch"],
   promptPath: WEB_ROLE_PROMPT_PATH,
   modelClass: "balanced",
-  thinkingLevel: "medium",
+  thinkingLevel: "off",
   lifecycle: "resident",
   routingHint: "Needs current information from the internet: today's weather, news, prices, scores, facts that may have changed, or looking something up on a web page.",
 });
@@ -93,7 +91,7 @@ export const DEVICE_ROLE_MANIFEST: RoleManifest = Object.freeze({
   tools: ["device_status", "service_action"],
   promptPath: DEVICE_ROLE_PROMPT_PATH,
   modelClass: "fast",
-  thinkingLevel: "low",
+  thinkingLevel: "off",
   lifecycle: "resident",
   routingHint: "The status or restart of Marcus's own services (backend, frontend, sidecar): is it running, is it healthy, restart it.",
 });
@@ -116,7 +114,7 @@ export const MAIL_ROLE_MANIFEST: RoleManifest = Object.freeze({
   ],
   promptPath: MAIL_ROLE_PROMPT_PATH,
   modelClass: "balanced",
-  thinkingLevel: "medium",
+  thinkingLevel: "off",
   lifecycle: "resident",
   routingHint: "The user's email: check or search the inbox, read or summarize messages, reply to, write, forward or send an email.",
 });
@@ -137,7 +135,7 @@ export const INSPECTOR_ROLE_MANIFEST: RoleManifest = Object.freeze({
   tools: ["read", "grep", "find", "ls"],
   promptPath: INSPECTOR_ROLE_PROMPT_PATH,
   modelClass: "balanced",
-  thinkingLevel: "medium",
+  thinkingLevel: "off",
   lifecycle: "resident",
 });
 
@@ -156,7 +154,7 @@ export const MEMORY_ROLE_MANIFEST: RoleManifest = Object.freeze({
   tools: [],
   promptPath: MEMORY_ROLE_PROMPT_PATH,
   modelClass: "fast",
-  thinkingLevel: "low",
+  thinkingLevel: "off",
   lifecycle: "resident",
 });
 
@@ -176,7 +174,7 @@ export const SCRIBE_ROLE_MANIFEST: RoleManifest = Object.freeze({
   tools: [],
   promptPath: SCRIBE_ROLE_PROMPT_PATH,
   modelClass: "fast",
-  thinkingLevel: "low",
+  thinkingLevel: "off",
   lifecycle: "resident",
 });
 

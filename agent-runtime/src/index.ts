@@ -332,6 +332,7 @@ export async function createAgentRuntime(options: CreateAgentRuntimeOptions = {}
     const piSessionProvider =
       options.piSessionProvider ??
       createDefaultPiSessionProvider({
+        thinkingLevel: runtimeConfig.thinkingLevel,
         customTools: [
           ...createWebToolDefinitions(new WebTools({ gateway: capabilityGateway, ...(searchRouter.providerIds.length > 0 ? { search: searchRouter } : {}) })),
           ...createMailToolDefinitions({ client: new AgentlyMailClient({ gateway: capabilityGateway }), gate: mailConfirmation }),

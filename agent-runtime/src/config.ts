@@ -11,7 +11,7 @@ import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 
 import { DECISION_MODES, type DecisionMode } from "./decision/decision-engine.js";
-import type { RoleModelClassRouting, RoleModelRef } from "./roles/types.js";
+import type { RoleModelClassRouting, RoleModelRef, RoleThinkingLevel } from "./roles/types.js";
 
 export interface AgentRuntimeConfig {
   /** Maximum allowed nesting depth of a RealtimeEvent's `payload`, counting the payload object itself as depth 0. */
@@ -72,6 +72,8 @@ export interface AgentRuntimeConfig {
    * act on Jev's reading when it is confident. Set via AGENT_RUNTIME_ACK_GATE.
    */
   readonly ackGateMode: DecisionMode;
+  /** Default / override thinking budget for role Pi Sessions (AGENT_RUNTIME_THINKING_LEVEL, default "off" for low voice latency). */
+  readonly thinkingLevel: RoleThinkingLevel;
 }
 
 function readPositiveInt(name: string, fallback: number): number {
@@ -135,6 +137,26 @@ function parseModelRef(name: string, fallback: RoleModelRef): RoleModelRef {
   return parseModelRefValue(name, raw);
 }
 
+const VALID_THINKING_LEVELS: readonly RoleThinkingLevel[] = ["off", "minimal", "low", "medium", "high"];
+
+export function parseThinkingLevelValue(name: string, raw: string): RoleThinkingLevel {
+  const normalized = raw.trim().toLowerCase();
+  if ((VALID_THINKING_LEVELS as readonly string[]).includes(normalized)) {
+    return normalized as RoleThinkingLevel;
+  }
+  throw new RangeError(
+    `environment variable ${name} must be one of ${VALID_THINKING_LEVELS.join(", ")}, got: ${raw}`,
+  );
+}
+
+function readThinkingLevel(name: string, fallback: RoleThinkingLevel): RoleThinkingLevel {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") {
+    return fallback;
+  }
+  return parseThinkingLevelValue(name, raw);
+}
+
 const DEFAULT_DB_PATH = fileURLToPath(new URL("../data/agent-runtime.sqlite3", import.meta.url));
 
 const DEEPSEEK_FLASH: RoleModelRef = { provider: "deepseek", modelId: "deepseek-flash" };
@@ -152,6 +174,7 @@ export const config: AgentRuntimeConfig = Object.freeze({
   jevMode: readDecisionMode("AGENT_RUNTIME_JEV_MODE", "live"),
   jevModel: readString("JEV_MODEL", "jev-latest"),
   ackGateMode: readDecisionMode("AGENT_RUNTIME_ACK_GATE", "shadow"),
+  thinkingLevel: readThinkingLevel("AGENT_RUNTIME_THINKING_LEVEL", "off"),
   modelClassRouting: Object.freeze({
     fast: parseModelRef("AGENT_RUNTIME_MODEL_FAST", DEEPSEEK_FLASH),
     balanced: parseModelRef("AGENT_RUNTIME_MODEL_BALANCED", DEEPSEEK_FLASH),

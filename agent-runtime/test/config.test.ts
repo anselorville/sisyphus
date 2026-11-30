@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseModelRefValue } from "../src/config.js";
+import { config, parseModelRefValue, parseThinkingLevelValue } from "../src/config.js";
 
 describe("parseModelRefValue", () => {
   it("splits '<provider>:<modelId>' on the first colon", () => {
@@ -27,5 +27,20 @@ describe("parseModelRefValue", () => {
 
   it("rejects a value with nothing after the colon", () => {
     expect(() => parseModelRefValue("AGENT_RUNTIME_MODEL_FAST", "deepseek:")).toThrow(RangeError);
+  });
+});
+
+describe("parseThinkingLevelValue & default thinkingLevel", () => {
+  it("defaults config.thinkingLevel to 'off' for low voice latency", () => {
+    expect(config.thinkingLevel).toBe("off");
+  });
+
+  it("accepts valid thinking levels case-insensitively", () => {
+    expect(parseThinkingLevelValue("AGENT_RUNTIME_THINKING_LEVEL", "OFF")).toBe("off");
+    expect(parseThinkingLevelValue("AGENT_RUNTIME_THINKING_LEVEL", "low")).toBe("low");
+  });
+
+  it("rejects unrecognized thinking levels", () => {
+    expect(() => parseThinkingLevelValue("AGENT_RUNTIME_THINKING_LEVEL", "ultra")).toThrow(RangeError);
   });
 });

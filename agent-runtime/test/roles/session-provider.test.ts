@@ -157,7 +157,23 @@ describe("createDefaultPiSessionProvider", () => {
 
     await provider(manifest({ id: "device", modelClass: "fast" }));
 
-    const call = mocks.createAgentSession.mock.calls[0]?.[0] as { model?: unknown };
+    const call = mocks.createAgentSession.mock.calls[0]?.[0] as { model?: unknown; thinkingLevel?: unknown };
     expect(call.model).toEqual({ id: "deepseek-flash", provider: "deepseek", name: "deepseek-flash" });
+    expect(call.thinkingLevel).toBe("off");
+  });
+
+  it("defaults role thinkingLevel to off across manifests unless explicitly overridden", async () => {
+    mocks.createAgentSession.mockResolvedValue({ session: { fake: "session" } });
+    const modelRuntime = fakeCatalog({ deepseek: ["deepseek-flash"] });
+    const provider = createDefaultPiSessionProvider({
+      modelRuntime: modelRuntime as never,
+      modelRouting: ROUTING,
+      thinkingLevel: "low",
+    });
+
+    await provider(manifest({ id: "device", modelClass: "fast" }));
+
+    const call = mocks.createAgentSession.mock.calls[0]?.[0] as { thinkingLevel?: unknown };
+    expect(call.thinkingLevel).toBe("low");
   });
 });
