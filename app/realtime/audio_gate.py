@@ -40,8 +40,9 @@ MIC_CLOSE_AUDIO_GRACE_SECONDS = 0.08
 class MicGateProcessor(FrameProcessor):
     """Convert manual mic messages into turn frames and gate closed-mic audio."""
 
-    def __init__(self, **kwargs: Any) -> None:
+    def __init__(self, *, close_grace_seconds: float = MIC_CLOSE_AUDIO_GRACE_SECONDS, **kwargs: Any) -> None:
         super().__init__(**kwargs)
+        self._close_grace_seconds = max(0.0, close_grace_seconds)
         self._mic_open = False
         self._pending_close: asyncio.Task | None = None
 
@@ -50,7 +51,8 @@ class MicGateProcessor(FrameProcessor):
         return isinstance(frame.message, dict) and frame.message.get("type") == "mic"
 
     async def _emit_stop_after_grace(self, direction: FrameDirection) -> None:
-        await asyncio.sleep(MIC_CLOSE_AUDIO_GRACE_SECONDS)
+        if self._close_grace_seconds > 0:
+            await asyncio.sleep(self._close_grace_seconds)
         await self.push_frame(VADUserStoppedSpeakingFrame(), direction)
         await self.push_frame(UserStoppedSpeakingFrame(), direction)
         self._pending_close = None

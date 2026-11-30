@@ -60,19 +60,25 @@ class DeviceWebSocketSerializer(FrameSerializer):
         sample_rate: int = 16000,
         num_channels: int = 1,
         on_control_message: ControlCallback | None = None,
+        on_audio: Callable[[str, int], None] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
         self._sample_rate = sample_rate
         self._num_channels = num_channels
         self._on_control_message = on_control_message
+        self._on_audio = on_audio
 
     async def serialize(self, frame: Frame) -> str | bytes | None:
         if self.should_ignore_frame(frame):
             return None
 
         if isinstance(frame, OutputAudioRawFrame):
-            return bytes(frame.audio) if frame.audio else None
+            if not frame.audio:
+                return None
+            if self._on_audio is not None:
+                self._on_audio("out", len(frame.audio))
+            return bytes(frame.audio)
 
         if isinstance(frame, (OutputTransportMessageFrame, OutputTransportMessageUrgentFrame)):
             return json.dumps(frame.message, ensure_ascii=False)
@@ -86,6 +92,8 @@ class DeviceWebSocketSerializer(FrameSerializer):
         if isinstance(data, (bytes, bytearray)):
             if not data:
                 return None
+            if self._on_audio is not None:
+                self._on_audio("in", len(data))
             return InputAudioRawFrame(
                 audio=bytes(data),
                 sample_rate=self._sample_rate,
@@ -106,6 +114,10 @@ class DeviceWebSocketSerializer(FrameSerializer):
 
         msg_type = payload.get("type")
         if msg_type == "mic":
+            if self._on_control_message is not None:
+                result = self._on_control_message(payload)
+                if inspect.isawaitable(result):
+                    await result
             mic_msg: dict[str, Any] = {"type": "mic", "open": bool(payload.get("open"))}
             if payload.get("discard"):
                 mic_msg["discard"] = True

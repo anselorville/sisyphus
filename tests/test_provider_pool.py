@@ -378,7 +378,7 @@ def test_pooled_tts_uses_gateway_and_falls_back_when_unavailable() -> None:
             providers=["minimax", "mimo"],
             factory_for=factory,
             health=health,
-            gateway_url="http://127.0.0.1:7870",
+            gateway_url="http://127.0.0.1:7862",
         )
         with patch("app.providers.speech.stream_tts_via_gateway", side_effect=_fake_stream):
             frames = [f async for f in pool.run_tts("你好 Rust", "c1")]
@@ -404,7 +404,7 @@ def test_pooled_stt_uses_gateway_for_segmented_pool() -> None:
             providers=["minimax", "mimo", "zhipu"],
             factory_for=lambda pid: _FakeSegmentedSTT(pid, text="fallback"),
             health=health,
-            gateway_url="http://127.0.0.1:7870",
+            gateway_url="http://127.0.0.1:7862",
         )
         collector = _DownstreamCollector()
         worker = PipelineWorker(

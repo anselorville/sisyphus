@@ -14,6 +14,7 @@ pub enum ErrorKind {
     Auth,
     Quota,
     RateLimit,
+    Unreachable,
     Transient,
 }
 
@@ -57,6 +58,18 @@ pub fn classify_error_kind(error: &str) -> ErrorKind {
     .any(|tok| low.contains(tok))
     {
         return ErrorKind::RateLimit;
+    }
+    if [
+        "connection refused",
+        "error sending request",
+        "dns error",
+        "host unreachable",
+        "network is unreachable",
+    ]
+    .iter()
+    .any(|tok| low.contains(tok))
+    {
+        return ErrorKind::Unreachable;
     }
     ErrorKind::Transient
 }
@@ -237,6 +250,10 @@ impl ProviderPoolHealth {
 
         let backoff_s = match kind {
             ErrorKind::Auth | ErrorKind::Quota => self.quota_cooldown_s,
+            ErrorKind::Unreachable => {
+                let mult = 2f64.powi((rec.consecutive_failures.saturating_sub(1)).min(4) as i32);
+                (120.0 * mult).min(600.0)
+            }
             ErrorKind::RateLimit => {
                 let mult = 2f64.powi((rec.consecutive_failures.saturating_sub(1)).min(10) as i32);
                 (30.0 * mult).min(self.max_cooldown_s)
@@ -429,5 +446,24 @@ mod tests {
         assert!(!ranked[1].available);
         assert!(ranked[1].cooldown_remaining_s > 1700.0);
         assert_eq!(ranked[1].last_error_kind, Some(ErrorKind::Quota));
+    }
+
+    #[test]
+    fn unreachable_lan_errors_cool_down_for_at_least_two_minutes() {
+        let health = ProviderPoolHealth::default();
+        health.record_failure(
+            "VoxCPM2-CUDA",
+            "VoxCPM2-CUDA request failed: error sending request for url (http://192.168.2.128:8765/v1/tts/stream)",
+        );
+        let ranked = health.rank_candidates(
+            Capability::Speech,
+            &["VoxCPM2-CUDA".to_string(), "minimax".to_string()],
+            &RoutingPolicy::default(),
+            None,
+        );
+        assert_eq!(ranked[0].provider, "minimax");
+        assert!(!ranked[1].available);
+        assert!(ranked[1].cooldown_remaining_s >= 115.0);
+        assert_eq!(ranked[1].last_error_kind, Some(ErrorKind::Unreachable));
     }
 }

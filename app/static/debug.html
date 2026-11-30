@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Sisyphus · Debug</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --line:#30363d; --fg:#e6edf3; --mute:#8b949e; --ok:#3fb950; --warn:#d29922; --bad:#f85149; --blue:#58a6ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:13px/1.45 -apple-system,BlinkMacSystemFont,"SF Mono",Menlo,monospace; }
+  header { display:flex; align-items:center; gap:14px; padding:10px 16px; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--bg); z-index:2; }
+  header h1 { font-size:14px; margin:0; }
+  .pill { padding:2px 9px; border-radius:99px; font-size:12px; background:#21262d; color:var(--mute); }
+  .pill.ok { background:#12261a; color:var(--ok); } .pill.bad { background:#2d1315; color:var(--bad); } .pill.warn { background:#2b2210; color:var(--warn); }
+  main { display:grid; grid-template-columns: 1fr 1fr; gap:12px; padding:12px 16px; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px; min-width:0; }
+  section.wide { grid-column: 1 / -1; }
+  h2 { margin:0 0 8px; font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--mute); }
+  table { width:100%; border-collapse:collapse; } th,td { text-align:left; padding:3px 8px 3px 0; border-bottom:1px solid #21262d; vertical-align:top; }
+  th { color:var(--mute); font-weight:500; }
+  .log, .ev { max-height:300px; overflow:auto; white-space:pre-wrap; word-break:break-all; }
+  .row { padding:1px 0; } .t { color:var(--mute); } .in { color:var(--blue); } .out { color:var(--ok); } .sys { color:var(--warn); }
+  .lvl-WARNING { color:var(--warn); } .lvl-ERROR, .lvl-CRITICAL { color:var(--bad); }
+  .n { font-variant-numeric: tabular-nums; text-align:right; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Sisyphus · Debug</h1>
+  <span id="p-sidecar" class="pill">sidecar</span>
+  <span id="p-gateway" class="pill">gateway</span>
+  <span id="p-mode" class="pill">—</span>
+  <span id="p-up" class="pill">—</span>
+  <span style="flex:1"></span>
+  <span class="t" id="updated">—</span>
+</header>
+<main>
+  <section class="wide"><h2>Sessions (WebRTC / hardware)</h2><table id="sessions"></table></section>
+  <section class="wide"><h2>Recent turns — latency measured from mic close (ms)</h2><table id="turns"></table></section>
+  <section><h2>Model pool — TTS</h2><table id="pool-speech"></table></section>
+  <section><h2>Model pool — ASR</h2><table id="pool-asr"></table></section>
+  <section><h2>Protocol events</h2><div id="events" class="ev"></div></section>
+  <section><h2>Server log</h2><div id="logs" class="log"></div></section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let since = 0;
+const evBuf = [], logBuf = [];
+const ms = (v) => (v === null || v === undefined ? "—" : String(v));
+const clock = (t) => new Date(t * 1000).toLocaleTimeString("zh-CN", { hour12: false });
+function cell(tr, text, cls) { const td = document.createElement("td"); td.textContent = text; if (cls) td.className = cls; tr.appendChild(td); return td; }
+function fillTable(el, head, rows) {
+  el.replaceChildren();
+  const h = document.createElement("tr"); head.forEach((x) => { const th = document.createElement("th"); th.textContent = x; h.appendChild(th); }); el.appendChild(h);
+  if (!rows.length) { const tr = document.createElement("tr"); cell(tr, "(none)", "t"); el.appendChild(tr); return; }
+  rows.forEach((r) => { const tr = document.createElement("tr"); r.forEach((c) => cell(tr, c.text ?? c, c.cls)); el.appendChild(tr); });
+}
+function pill(el, text, cls) { el.textContent = text; el.className = "pill " + cls; }
+function pushLines(box, buf, items, render, cap) {
+  if (!items.length) return;
+  const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 24;
+  items.forEach((i) => buf.push(i)); while (buf.length > cap) buf.shift();
+  box.replaceChildren(...buf.map(render)); if (stick) box.scrollTop = box.scrollHeight;
+}
+function renderPool(el, rows) {
+  fillTable(el, ["provider", "状态", "综合", "普通话", "效率", "calls", "ttfb/total ms", "last error"],
+    (rows || []).map((r) => [
+      r.provider, { text: r.available ? "ok" : `冷却 ${Math.round(r.cooldown_remaining_s)}s`, cls: r.available ? "out" : "lvl-ERROR" },
+      r.composite_score, r.mandarin_fit + (r.mandarin_demoted ? " ↓" : ""), r.efficiency_score, `${r.successes}/${r.calls}`,
+      `${ms(r.ewma_ttfb_ms)} / ${ms(r.ewma_total_ms)}`, (r.last_error || "").slice(0, 70)]));
+}
+async function tick() {
+  try {
+    const s = await (await fetch(`/api/debug/snapshot?since=${since}`)).json();
+    since = s.seq;
+    pill($("p-sidecar"), s.stack.sidecar_connected ? "sidecar ✓" : "sidecar ✗", s.stack.sidecar_connected ? "ok" : "bad");
+    pill($("p-gateway"), s.gateway ? "gateway ✓" : (s.stack.gateway_enabled ? "gateway ✗ (Python 回退)" : "gateway off"), s.gateway ? "ok" : "warn");
+    pill($("p-mode"), `${s.stack.engine} · turn=${s.stack.turn_mode}`, "");
+    pill($("p-up"), `up ${Math.round(s.uptime_s)}s`, "");
+    $("updated").textContent = "updated " + clock(s.now);
+    fillTable($("sessions"), ["id", "kind", "peer", "状态", "idle", "音频↑ KB", "音频↓ KB", "msg ↑/↓", "当前回合"],
+      s.sessions.map((x) => [x.id, x.kind, x.meta.peer || "", { text: x.active ? "connected" : "closed", cls: x.active ? "out" : "t" }, x.idle_s + "s",
+        { text: (x.audio_in_bytes / 1024).toFixed(0), cls: "n" }, { text: (x.audio_out_bytes / 1024).toFixed(0), cls: "n" },
+        `${x.messages_in}/${x.messages_out}`, x.current_turn ? (x.current_turn.user || "listening…") : ""]));
+    fillTable($("turns"), ["session", "说", "回", "说话时长", "→转写", "→首句文字", "→首包音频", "→任务完成"],
+      s.turns.map((t) => [t.session, (t.discarded ? "[discard] " : "") + t.user.slice(0, 28), t.agent.slice(0, 36), ms(t.speech_ms), ms(t.to_transcript_ms), ms(t.to_agent_text_ms), ms(t.to_first_audio_ms), ms(t.to_task_done_ms)]));
+    renderPool($("pool-speech"), s.gateway && s.gateway.speech);
+    renderPool($("pool-asr"), s.gateway && s.gateway.transcription);
+    pushLines($("events"), evBuf, s.events, (e) => { const d = document.createElement("div"); d.className = "row";
+      d.textContent = `${clock(e.t)} ${e.dir === "in" ? "←" : e.dir === "out" ? "→" : "·"} ${e.session.slice(-8)} ${e.type} ${Object.keys(e.data).length ? JSON.stringify(e.data) : ""}`;
+      d.classList.add(e.dir); return d; }, 300);
+    pushLines($("logs"), logBuf, s.logs, (l) => { const d = document.createElement("div"); d.className = "row lvl-" + l.level;
+      d.textContent = `${clock(l.t)} ${l.level.slice(0, 4)} ${l.msg}`; return d; }, 400);
+  } catch (e) { pill($("p-up"), "server unreachable", "bad"); }
+}
+tick(); setInterval(tick, 1000);
+</script>
+</body>
+</html>

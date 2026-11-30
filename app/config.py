@@ -94,6 +94,10 @@ class Settings:
     # "auto": fully hands-free -- VAD/transcription start turns and
     # interruptions are enabled (the original real-time behavior).
     turn_mode: str
+    # Auto mode only: how long the line must stay quiet before a user turn
+    # ends. Pipecat's 0.2s default splits a sentence at any breath (see
+    # media_pipeline.build_auto_vad_analyzer). Must be positive.
+    turn_end_silence_secs: float
 
     # --- Offline/local fallback configuration ---
     # See app/connectivity.py for the startup connectivity check and
@@ -164,7 +168,7 @@ class Settings:
     tts_provider_priority: tuple[str, ...] = ()
     asr_provider_priority: tuple[str, ...] = ()
     # Rust model-gateway sidecar (low-latency warm WS/HTTP2 pool + hedged failover).
-    model_gateway_url: str = "http://127.0.0.1:7870"
+    model_gateway_url: str = "http://127.0.0.1:7862"
     model_gateway_enabled: bool = True
     model_routing_profile: str = "zh-en-mixed"
 
@@ -186,6 +190,15 @@ def _parse_csv_env(name: str) -> list[str]:
     """
     raw = os.environ.get(name, "")
     return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+def _float_env(name: str, default: float) -> float:
+    """Parse a positive float from an environment variable. Unset or blank means `default`."""
+    raw = os.environ.get(name, "").strip()
+    value = float(raw) if raw else default
+    if value <= 0:
+        raise ValueError(f"{name} must be a positive number of seconds, got {raw!r}")
+    return value
 
 
 def _resolve_engine() -> str:
@@ -293,6 +306,7 @@ def load_settings() -> Settings:
             if os.environ.get("TURN_MODE", "manual").strip().lower() in ("manual", "auto")
             else "manual"
         ),
+        turn_end_silence_secs=_float_env("TURN_END_SILENCE_SECS", 0.5),
         # "small" is a reasonable multilingual faster-whisper model for a Pi
         # 5: noticeably better accuracy than "base"/"tiny" while still
         # CPU-feasible. Tune down to "base"/"tiny" (faster, less accurate) or
@@ -319,7 +333,7 @@ def load_settings() -> Settings:
         omlx_tts_model=os.environ.get("OMLX_TTS_MODEL", "VoxCPM2-8bit"),
         # Agent-runtime sidecar bridge (see app/realtime/event_bridge.py).
         # Default matches the sidecar's own default listen address/path.
-        agent_runtime_url=os.environ.get("AGENT_RUNTIME_URL", "ws://127.0.0.1:8765/events"),
+        agent_runtime_url=os.environ.get("AGENT_RUNTIME_URL", "ws://127.0.0.1:7861/events"),
         # OpenRouter (cloud provider) -- see app/openrouter_services.py and
         # app/model_providers.py. No safe default for the API key (a
         # per-account secret, left empty if unset); the three catalogs
@@ -341,7 +355,7 @@ def load_settings() -> Settings:
         device_token=os.environ.get("SISYPHUS_DEVICE_TOKEN", "").strip(),
         tts_provider_priority=tuple(_parse_csv_env("TTS_PROVIDER_PRIORITY")),
         asr_provider_priority=tuple(_parse_csv_env("ASR_PROVIDER_PRIORITY")),
-        model_gateway_url=os.environ.get("MODEL_GATEWAY_URL", "http://127.0.0.1:7870").strip().rstrip("/"),
+        model_gateway_url=os.environ.get("MODEL_GATEWAY_URL", "http://127.0.0.1:7862").strip().rstrip("/"),
         model_gateway_enabled=os.environ.get("MODEL_GATEWAY_ENABLED", "true").strip().lower()
         not in ("0", "false", "no", "off"),
         model_routing_profile=os.environ.get("MODEL_ROUTING_PROFILE", "zh-en-mixed").strip()

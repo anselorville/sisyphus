@@ -23,7 +23,7 @@ export interface AgentRuntimeConfig {
   /**
    * Port the sidecar's WebSocket server (../transport/websocket-server.ts,
    * 127.0.0.1 only) listens on. Matches app/config.py's AGENT_RUNTIME_URL
-   * default of `ws://127.0.0.1:8765/events`.
+   * default of `ws://127.0.0.1:7861/events` (scripts/ports.env).
    */
   readonly port: number;
   /**
@@ -165,7 +165,7 @@ export const config: AgentRuntimeConfig = Object.freeze({
   maxPayloadDepth: readPositiveInt("AGENT_RUNTIME_MAX_PAYLOAD_DEPTH", 12),
   maxEventBytes: readPositiveInt("AGENT_RUNTIME_MAX_EVENT_BYTES", 64 * 1024),
   outboundQueueCapacity: readPositiveInt("AGENT_RUNTIME_OUTBOUND_QUEUE_CAPACITY", 1024),
-  port: readPositiveInt("AGENT_RUNTIME_PORT", 8765),
+  port: readPositiveInt("AGENT_RUNTIME_PORT", 7861),
   dbPath: readString("AGENT_RUNTIME_DB_PATH", DEFAULT_DB_PATH),
   apiBudgetDailyLimitUsd: readNonNegativeNumber("AGENT_RUNTIME_API_BUDGET_DAILY_LIMIT_USD", 20),
   apiBudgetVoiceReserveUsd: readNonNegativeNumber("AGENT_RUNTIME_API_BUDGET_VOICE_RESERVE_USD", 2),

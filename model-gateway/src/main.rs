@@ -96,7 +96,7 @@ async fn main() {
     let port: u16 = env::var("MODEL_GATEWAY_PORT")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(7870);
+        .unwrap_or(7862);
     let addr = format!("{host}:{port}");
 
     let listener = TcpListener::bind(&addr)

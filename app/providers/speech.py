@@ -489,7 +489,7 @@ class PooledTTSService(TTSService):
         yield ErrorFrame(error=f"All pooled TTS providers failed: {'; '.join(failures)}")
 
 
-def build_tts(settings: Settings) -> TTSService:
+def build_tts(settings: Settings, *, sample_rate: int = 24000) -> TTSService:
     """Build the configured TTS provider (or priority-ordered cloud TTS pool)."""
     engine = select_engine(settings)
     if engine == "offline":
@@ -521,6 +521,7 @@ def build_tts(settings: Settings) -> TTSService:
         providers=pool,
         factory_for=lambda pid: _build_cloud_tts_for_provider(settings, pid, cloud),
         attempt_timeout_s=max(1.0, policy.attempt_timeout_tts_ms / 1000.0),
+        sample_rate=sample_rate,
         gateway_url=settings.model_gateway_url if settings.model_gateway_enabled else None,
         routing_policy=policy,
         gateway_voice=values.get("voice"),

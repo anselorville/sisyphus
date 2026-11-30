@@ -168,7 +168,7 @@ uv run python scripts/voice-smoke.py --suite       # 回归场景套件，带通
 > - Deepgram 仍 `401`（key 无效）；AssemblyAI、Cartesia、OpenRouter 的 key 有效（200）。
 > - Edge TTS 仍 `403`；VoxCPM2（LAN `192.168.2.128:8765`）仍不可达。
 > - **LLM 模型改名为 `deepseek-flash`**：DeepSeek 官方 `GET /models` 现在只列出 `deepseek-flash` 与 `deepseek-v4-pro`，旧名 `deepseek-v4-flash` 仅作为别名还能调用。sidecar 的模型目录来自 pi-ai，0.82.0 只认旧名，所以把 `@earendil-works/pi-ai` 与 `pi-coding-agent` 同步升到 **0.86.0**（首个收录 `deepseek-flash` 的版本）。升级后 sidecar 类型检查、603 项测试通过，真实 LLM 端到端（说话→任务→`task.completed`，`role_fitness` 落库）通过。
-> - 起完整栈前确认 8765（sidecar）、7860（后端）、1420（前端）没有被别的进程占用，否则 sidecar 会起不来。
+> - 起完整栈前确认 7860（后端）、7861（sidecar）、7862（网关）、1420（前端）没有被别的进程占用；`scripts/start.sh status` 会直接列出谁占着哪个端口（端口表见 docs/ports.md）。8765 是 second-brain 的 graph viewer，不再归 sisyphus。
 >
 > 下表以 2026-10-25 的复验为准，未复验的行保留 2026-10-18 的记录。
 
@@ -227,7 +227,7 @@ LLM: DeepSeek deepseek-flash
 ```bash
 cd /data/git_repository/sisyphus
 scripts/start.sh
-# sidecar:  ws://127.0.0.1:8765
+# sidecar:  ws://127.0.0.1:7861
 # backend:  http://localhost:7860
 # frontend: http://localhost:1420
 # 日志: /tmp/sisyphus-sidecar.log, /tmp/sisyphus-backend.log, /tmp/sisyphus-frontend.log

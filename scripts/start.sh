@@ -1,143 +1,79 @@
 #!/usr/bin/env bash
-# One-shot dev launcher: stops any previously-running sidecar, backend AND
-# frontend, then starts all three fresh. Safe to re-run repeatedly --
-# cleanup is built in.
+# One-shot dev launcher: stops any previously-running sidecar, model-gateway,
+# backend AND frontend, then starts them fresh. Safe to re-run repeatedly --
+# cleanup is built in. It only ever stops processes from THIS checkout (see
+# scripts/ports.sh): another project's server on a port we also use is left
+# alone and reported.
 #
-#   scripts/start.sh          # stop old instances, start sidecar + backend + frontend
-#   scripts/start.sh stop     # just stop everything, start nothing
+#   scripts/start.sh            # stop old instances, start everything
+#   scripts/start.sh stop       # just stop everything, start nothing
+#   scripts/start.sh status     # what runs where, and whether it is stale
 #   START_NO_LOG_WINDOWS=1 scripts/start.sh   # don't open Terminal log-tail windows
+#
+# Ports (scripts/ports.env, table in docs/ports.md): backend 7860, sidecar 7861,
+# model-gateway 7862, frontend 1420. The first three can be overridden in .env.
 #
 # Startup order (sidecar first, per the agent-runtime integration spec):
 #   1. Check Node meets agent-runtime/package.json's engines.node requirement.
 #   2. Build the sidecar if dist/ is missing (it's gitignored -- a fresh
 #      checkout never has it) and start it, waiting for its port to come up.
-#   3. Start the Python backend (which itself bridges to the sidecar over
-#      loopback WebSocket -- see app/realtime/event_bridge.py).
-#   4. Start the frontend.
-# The sidecar is genuinely optional at runtime -- app/server.py and
-# app/realtime/event_bridge.py both degrade gracefully to media-plane-only
-# if it's unreachable -- so a sidecar build/start failure is reported as a
-# warning here, never fatal: this script still brings up backend + frontend
-# either way, and this script's exit code (unlike the summary printout)
-# reflects only backend+frontend, matching its pre-sidecar contract.
+#   3. Build (if needed) and start the Rust model-gateway.
+#   4. Start the Python backend (which bridges to the sidecar over loopback
+#      WebSocket -- see app/realtime/event_bridge.py), then the frontend.
+# The sidecar and gateway are optional at runtime -- app/server.py and
+# app/realtime/event_bridge.py both degrade gracefully if they are unreachable --
+# so a sidecar/gateway build or start failure is a warning here, never fatal:
+# this script's exit code reflects only backend+frontend, as it always has.
 #
-# Sidecar:  node agent-runtime/dist/index.js  (port from .env AGENT_RUNTIME_PORT, default 8765)
-# Backend:  uv run python -m app.server       (port from .env WEBRTC_PORT, default 7860)
-# Frontend: npm --prefix client run dev       (Vite dev server, fixed port 1420
-#           -- see client/vite.config.ts strictPort; the port is pinned so
-#           this script's cleanup and the app's default server address stay
-#           predictable. Pure web app: no Rust/Tauri anywhere in the run
-#           path, the src-tauri directory is unused template scaffolding.)
+# Sidecar:  node agent-runtime/dist/index.js                      (AGENT_RUNTIME_PORT)
+# Gateway:  model-gateway/target/release/sisyphus-model-gateway    (MODEL_GATEWAY_PORT)
+# Backend:  uv run python -m app.server                            (WEBRTC_PORT)
+# Frontend: npm --prefix client run dev  (Vite, fixed port 1420 -- pinned by
+#           client/vite.config.ts strictPort, so cleanup and the app's default
+#           server address stay predictable. Pure web app: no Rust/Tauri in the
+#           run path; src-tauri is unused template scaffolding.)
 #
-# NOTE: this kills whatever holds port 1420, including Claude Code's own
-# Preview server if one is running -- that's intentional: this script is for
-# running the stack YOURSELF, outside Claude Code. (Claude Code sessions
-# should keep using the Preview feature for the frontend instead.)
+# NOTE: the frontend port is reclaimed from any vite process, including Claude
+# Code's own Preview server if one holds 1420 -- intentional, because this script
+# runs the stack YOURSELF. Claude Code sessions should keep using the Preview
+# feature for the frontend instead.
 #
-# Logs: /tmp/sisyphus-sidecar.log, /tmp/sisyphus-backend.log and /tmp/sisyphus-frontend.log
+# Logs: /tmp/sisyphus-{sidecar,gateway,backend,frontend}.log
 
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
+# Ports and the "is this one of ours" rule: scripts/ports.sh (reads scripts/ports.env).
+source "$REPO_ROOT/scripts/ports.sh"
+load_ports || exit 1
+
+# `status` only reads; it starts and stops nothing.
+if [[ "${1:-}" == "status" ]]; then
+  shift
+  exec python3 "$REPO_ROOT/scripts/status.py" "$@"
+fi
+
 SIDECAR_LOG="/tmp/sisyphus-sidecar.log"
 GATEWAY_LOG="/tmp/sisyphus-gateway.log"
 BACKEND_LOG="/tmp/sisyphus-backend.log"
 FRONTEND_LOG="/tmp/sisyphus-frontend.log"
-FRONTEND_PORT=1420
 SIDECAR_ENTRY="$REPO_ROOT/agent-runtime/dist/index.js"
 GATEWAY_DIR="$REPO_ROOT/model-gateway"
 GATEWAY_BIN="$GATEWAY_DIR/target/release/sisyphus-model-gateway"
 
-# Resolve the backend port from .env's WEBRTC_PORT, falling back to 7860.
-BACKEND_PORT=7860
-if [[ -f "$REPO_ROOT/.env" ]]; then
-  ENV_PORT="$(grep -E '^WEBRTC_PORT=' "$REPO_ROOT/.env" | tail -n1 | cut -d'=' -f2- | tr -d '[:space:]' || true)"
-  if [[ -n "$ENV_PORT" ]]; then
-    BACKEND_PORT="$ENV_PORT"
-  fi
-fi
-
-# Resolve the model-gateway port from .env's MODEL_GATEWAY_PORT, falling back to 7870.
-GATEWAY_PORT=7870
-if [[ -f "$REPO_ROOT/.env" ]]; then
-  ENV_GATEWAY_PORT="$(grep -E '^MODEL_GATEWAY_PORT=' "$REPO_ROOT/.env" | tail -n1 | cut -d'=' -f2- | tr -d '[:space:]' || true)"
-  if [[ -n "$ENV_GATEWAY_PORT" ]]; then
-    GATEWAY_PORT="$ENV_GATEWAY_PORT"
-  fi
-fi
-
-# Resolve the sidecar port from .env's AGENT_RUNTIME_PORT, falling back to
-# 8765 -- matches both agent-runtime/src/config.ts's own default and
-# app/config.py's AGENT_RUNTIME_URL default (ws://127.0.0.1:8765/events).
-SIDECAR_PORT=8765
-if [[ -f "$REPO_ROOT/.env" ]]; then
-  ENV_SIDECAR_PORT="$(grep -E '^AGENT_RUNTIME_PORT=' "$REPO_ROOT/.env" | tail -n1 | cut -d'=' -f2- | tr -d '[:space:]' || true)"
-  if [[ -n "$ENV_SIDECAR_PORT" ]]; then
-    SIDECAR_PORT="$ENV_SIDECAR_PORT"
-  fi
-fi
-
-kill_port() {
-  local port="$1" label="$2"
-  local pids
-  pids="$(lsof -ti ":${port}" 2>/dev/null || true)"
-  if [[ -n "$pids" ]]; then
-    echo "    Killing ${label} on port ${port}: ${pids}"
-    echo "$pids" | xargs -r kill -9 || true
-  fi
-}
-
-# Poll briefly for a port instead of a long fixed sleep. Defined up front
-# (not just before its first use) since both the sidecar and backend/
-# frontend startup steps below need it.
-wait_for_port() {
-  local port="$1"
-  local tries=0
-  while (( tries < 30 )); do
-    if lsof -ti ":${port}" >/dev/null 2>&1; then
-      return 0
-    fi
-    sleep 0.5
-    tries=$((tries + 1))
-  done
-  return 1
-}
-
-# Wait for a port to actually be FREE after a kill. Without this, a new
-# process launched right after kill_port can fail silently (EADDRINUSE)
-# while the OLD process -- still holding the port -- keeps serving stale
-# code. That is exactly the "修复不生效" trap: the fix is in the new code,
-# but the old process is what answers requests. See docs/lessons-learned.md.
-wait_port_free() {
-  local port="$1"
-  local tries=0
-  while (( tries < 30 )); do
-    if ! lsof -ti ":${port}" >/dev/null 2>&1; then
-      return 0
-    fi
-    sleep 0.5
-    tries=$((tries + 1))
-  done
-  return 1
-}
-
 echo "==> Stopping any existing services..."
-kill_port "$SIDECAR_PORT" "sidecar"
-kill_port "$GATEWAY_PORT" "model-gateway"
-kill_port "$BACKEND_PORT" "backend"
-kill_port "$FRONTEND_PORT" "frontend"
-# Belt-and-suspenders: also kill by invocation pattern, in case a previous
-# run is hung without having bound its port (patterns are specific enough
-# not to match unrelated tools like other apps' "app-server" processes).
-pkill -f "agent-runtime/dist/index.js" 2>/dev/null || true
-pkill -f "sisyphus-model-gateway" 2>/dev/null || true
-pkill -f "python -m app.server" 2>/dev/null || true
-pkill -f "vite.*--prefix client" 2>/dev/null || true
+# Consumers first, then what they call. Each stop only touches this checkout's
+# listeners (and stray copies of them); anything else is reported and left alone.
+stop_service frontend
+stop_service backend
+stop_service gateway
+stop_service sidecar
 
-# Make sure every port is actually free before launching replacements --
-# see wait_port_free's doc comment for why this matters (stale-process trap).
+# Make sure every port is actually free before launching replacements. Without
+# this, a new process can fail with EADDRINUSE while the OLD one keeps serving
+# stale code -- the "修复不生效" trap in docs/lessons-learned.md.
 wait_port_free "$SIDECAR_PORT" || true
 wait_port_free "$GATEWAY_PORT" || true
 wait_port_free "$BACKEND_PORT" || true
@@ -212,7 +148,7 @@ fi
 # --- Step 3: wait for the sidecar to be healthy (if we tried to start it) --
 SIDECAR_OK=0
 if [[ "$NODE_OK" -eq 1 && -f "$SIDECAR_ENTRY" ]]; then
-  wait_for_port "$SIDECAR_PORT" && SIDECAR_OK=1 || true
+  wait_port_listening "$SIDECAR_PORT" && SIDECAR_OK=1 || true
   if [[ "$SIDECAR_OK" -ne 1 ]]; then
     echo "==> WARNING: sidecar did not bind port ${SIDECAR_PORT} within timeout -- check ${SIDECAR_LOG} (backend/frontend still start)."
   fi
@@ -242,7 +178,7 @@ if [[ -d "$GATEWAY_DIR" ]] && command -v cargo &>/dev/null; then
       set +a
       MODEL_GATEWAY_PORT="$GATEWAY_PORT" nohup "$GATEWAY_BIN" >"$GATEWAY_LOG" 2>&1 </dev/null &
     ) >/dev/null 2>&1 </dev/null
-    wait_for_port "$GATEWAY_PORT" && GATEWAY_OK=1 || true
+    wait_port_listening "$GATEWAY_PORT" && GATEWAY_OK=1 || true
     if [[ "$GATEWAY_OK" -ne 1 ]]; then
       echo "==> WARNING: model-gateway did not bind port ${GATEWAY_PORT} within timeout -- check ${GATEWAY_LOG}"
     fi
@@ -262,12 +198,12 @@ echo "==> Starting frontend (npm --prefix client run dev) on port ${FRONTEND_POR
 
 BACKEND_OK=0
 FRONTEND_OK=0
-wait_for_port "$BACKEND_PORT" && BACKEND_OK=1 || true
-wait_for_port "$FRONTEND_PORT" && FRONTEND_OK=1 || true
-SIDECAR_PID="$(lsof -ti ":${SIDECAR_PORT}" 2>/dev/null | head -n1 || true)"
-GATEWAY_PID="$(lsof -ti ":${GATEWAY_PORT}" 2>/dev/null | head -n1 || true)"
-BACKEND_PID="$(lsof -ti ":${BACKEND_PORT}" 2>/dev/null | head -n1 || true)"
-FRONTEND_PID="$(lsof -ti ":${FRONTEND_PORT}" 2>/dev/null | head -n1 || true)"
+wait_port_listening "$BACKEND_PORT" && BACKEND_OK=1 || true
+wait_port_listening "$FRONTEND_PORT" && FRONTEND_OK=1 || true
+SIDECAR_PID="$(listener_pid "$SIDECAR_PORT")"
+GATEWAY_PID="$(listener_pid "$GATEWAY_PORT")"
+BACKEND_PID="$(listener_pid "$BACKEND_PORT")"
+FRONTEND_PID="$(listener_pid "$FRONTEND_PORT")"
 
 echo ""
 echo "==> Summary"
@@ -291,6 +227,7 @@ if [[ "$FRONTEND_OK" -eq 1 ]]; then
 else
   echo "    Frontend: FAILED to bind port ${FRONTEND_PORT} -- check ${FRONTEND_LOG}"
 fi
+echo "    Details and health: scripts/start.sh status"
 # Exit status only reflects backend+frontend -- same contract as before this
 # task's sidecar integration -- the sidecar degrades gracefully by design
 # (see the header comment), so its absence alone must not fail this script.

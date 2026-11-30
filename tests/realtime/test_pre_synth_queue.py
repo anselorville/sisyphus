@@ -101,3 +101,41 @@ async def test_no_tts_stopped_without_audio() -> None:
     await run_test(processor, frames_to_send=[SleepFrame(0.02), EndFrame()])
 
     assert not any(isinstance(frame, TTSStoppedFrame) for frame in processor.emitted)
+
+
+@pytest.mark.asyncio
+async def test_explicit_interruption_frame_cancels_pending_synthesis() -> None:
+    class SlowFakeTTS:
+        async def run_tts(self, text: str, context_id: str):
+            await asyncio.sleep(0.25)
+            yield TTSAudioRawFrame(audio=text.encode(), sample_rate=16_000, num_channels=1)
+
+        async def stop(self, frame) -> None:
+            return None
+
+    import asyncio
+
+    queue = SpeechQueue(capacity=8)
+    processor = PreSynthQueueProcessor(queue, tts_factory=SlowFakeTTS, concurrency=1)
+    emitted: list[object] = []
+    orig_push = processor.push_frame
+
+    async def _cap(frame, direction=FrameDirection.DOWNSTREAM):
+        emitted.append(frame)
+        await orig_push(frame, direction)
+
+    processor.push_frame = _cap  # type: ignore[method-assign]
+    await queue.enqueue(SpeechRequest("第一句长回复", "final", "task-1", 100))
+
+    await run_test(
+        processor,
+        frames_to_send=[
+            SleepFrame(0.05),
+            InterruptionFrame(),
+            SleepFrame(0.3),
+            EndFrame(),
+        ],
+    )
+
+    assert not any(isinstance(frame, TTSAudioRawFrame) for frame in emitted)
+    assert any(isinstance(frame, InterruptionFrame) for frame in emitted)

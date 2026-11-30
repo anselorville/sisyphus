@@ -142,6 +142,21 @@ class SemanticBufferProcessorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(processor.buffered_text, "")
         self.assertEqual(transcription_texts(processor.emitted), [])
 
+    async def test_short_punctuated_opener_holds_while_user_resumed_speaking(self) -> None:
+        processor = CapturingSemanticBuffer(flush_timeout=0.02, segment_wait=0.2)
+
+        await processor.process_frame(UserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        await processor.process_frame(UserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        await processor.process_frame(UserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        await processor.process_frame(transcription("你好。"), FrameDirection.DOWNSTREAM)
+        await asyncio.sleep(0.05)
+        self.assertEqual(transcription_texts(processor.emitted), [])
+
+        await processor.process_frame(UserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        await processor.process_frame(transcription("请用一句话介绍你自己。"), FrameDirection.DOWNSTREAM)
+
+        self.assertEqual(transcription_texts(processor.emitted), ["你好。请用一句话介绍你自己。"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -60,9 +60,10 @@ class SemanticBufferProcessor(FrameProcessor):
        pause)
 
     Mid-sentence pauses: the VAD ends a segment at any pause longer than its
-    `stop_secs` (0.2s by default), so a natural comma pause splits one sentence
-    into two segments, and the first one's transcript arrives while the user
-    has already started the second. The buffer therefore tracks
+    stop_secs. In auto mode that is TURN_END_SILENCE_SECS (0.5s; Pipecat's own
+    default is 0.2s), so a breath inside a sentence no longer splits it. A
+    longer pause still does, and the first one's transcript can then arrive
+    while the user has already started the second. The buffer therefore tracks
     UserStarted/StoppedSpeakingFrame: while the user is speaking again, a
     buffered fragment is held (no flush timer); once they stop it waits for
     the segment still being transcribed. Single-segment turns are unaffected.
@@ -167,13 +168,19 @@ class SemanticBufferProcessor(FrameProcessor):
 
             complete, remainder = self._split_at_last_sentence_end(self._buffer)
             if complete:
-                self._buffer = remainder
-                await self.push_frame(
-                    TranscriptionFrame(text=complete, user_id=frame.user_id, timestamp=frame.timestamp),
-                    direction,
-                )
-                if remainder:
-                    self._start_flush_timer(direction, self._max_hold if self._user_speaking else None)
+                stripped_core = _SENTENCE_END_RE.sub("", complete).strip()
+                # If the speaker has already resumed talking, hold a short punctuated
+                # opener (e.g. "你好。" after a comma pause) so it merges into one turn.
+                if self._user_speaking and not remainder and len(stripped_core) <= 4:
+                    self._start_flush_timer(direction, self._max_hold)
+                else:
+                    self._buffer = remainder
+                    await self.push_frame(
+                        TranscriptionFrame(text=complete, user_id=frame.user_id, timestamp=frame.timestamp),
+                        direction,
+                    )
+                    if remainder:
+                        self._start_flush_timer(direction, self._max_hold if self._user_speaking else None)
             else:
                 # Still speaking: the rest of the sentence is on its way, hold.
                 self._start_flush_timer(direction, self._max_hold if self._user_speaking else None)

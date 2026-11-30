@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING
 
 from fastapi import WebSocket
+from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.serializers.base_serializer import FrameSerializer
@@ -26,9 +28,26 @@ from .transcription import EventSink, SpeechInputProcessor, TranscriptEventProce
 from .turn_detection import SEMANTIC_BUFFER_FLUSH_TIMEOUT_SECONDS, SemanticBufferProcessor
 from .voice_activity import VoiceActivityEventProcessor
 
+if TYPE_CHECKING:
+    from pipecat.audio.vad.silero import SileroVADAnalyzer
+
 
 def _ignore_event(_event: RealtimeEvent) -> None:
     return None
+
+
+def build_auto_vad_analyzer(settings: Settings) -> SileroVADAnalyzer:
+    """The Silero VAD that decides where a user turn ends in auto mode.
+
+    Pipecat's default stop_secs (0.2s) closes a speech segment at any short
+    breath, so one sentence such as "你好，请用一句话介绍你自己" was transcribed and
+    answered as two turns. TURN_END_SILENCE_SECS (default 0.5s) is how long the
+    line must stay quiet before the user counts as done. Barge-in starts on VAD
+    start events, which this does not change.
+    """
+    from pipecat.audio.vad.silero import SileroVADAnalyzer
+
+    return SileroVADAnalyzer(params=VADParams(stop_secs=settings.turn_end_silence_secs))
 
 
 def build_transport_media_pipeline(
@@ -39,6 +58,8 @@ def build_transport_media_pipeline(
     speech_queue: SpeechQueue | None = None,
     *,
     turn_mode_override: str | None = None,
+    output_sample_rate: int | None = None,
+    mic_close_grace_seconds: float | None = None,
 ) -> tuple[Pipeline, dict[str, object]]:
     """Build the STT -> agent-link -> TTS media plane over any Pipecat transport."""
     stt = build_stt(settings)
@@ -49,6 +70,15 @@ def build_transport_media_pipeline(
     transcript_events = TranscriptEventProcessor(sink, sequence)
     voice_activity = VoiceActivityEventProcessor(sink, sequence)
     speech_queue = speech_queue if speech_queue is not None else SpeechQueue()
+
+    def _build_standalone_tts() -> StandaloneTTS:
+        if output_sample_rate is not None:
+            return StandaloneTTS(
+                lambda: build_tts(settings, sample_rate=output_sample_rate),
+                sample_rate=output_sample_rate,
+            )
+        return StandaloneTTS(lambda: build_tts(settings))
+
     processors: list[object] = [
         transport.input(),
         stt,
@@ -60,18 +90,22 @@ def build_transport_media_pipeline(
         # inline TTS stage: it synthesizes speech requests concurrently
         # (N independent TTS connections) and plays audio in request order,
         # so sentence B does not wait for sentence A's synthesis to finish.
-        PreSynthQueueProcessor(speech_queue, tts_factory=lambda: StandaloneTTS(lambda: build_tts(settings))),
+        PreSynthQueueProcessor(speech_queue, tts_factory=_build_standalone_tts),
         transport.output(),
     ]
     effective_turn_mode = turn_mode_override if turn_mode_override in ("manual", "auto") else settings.turn_mode
     if effective_turn_mode == "manual":
-        processors.insert(1, MicGateProcessor())
+        mic_gate = (
+            MicGateProcessor(close_grace_seconds=mic_close_grace_seconds)
+            if mic_close_grace_seconds is not None
+            else MicGateProcessor()
+        )
+        processors.insert(1, mic_gate)
         processors.insert(-1, TTSOutputGateProcessor())
     elif effective_turn_mode == "auto":
-        from pipecat.audio.vad.silero import SileroVADAnalyzer
         from pipecat.processors.audio.vad_processor import VADProcessor
 
-        processors.insert(1, VADProcessor(vad_analyzer=SileroVADAnalyzer()))
+        processors.insert(1, VADProcessor(vad_analyzer=build_auto_vad_analyzer(settings)))
         # VADProcessor only emits VAD* frames; barge-in needs the user-turn frames.
         processors.insert(2, VadTurnFramesProcessor())
 
@@ -140,6 +174,8 @@ def build_device_websocket_pipeline(
         event_sink=event_sink,
         speech_queue=speech_queue,
         turn_mode_override=turn_mode,
+        output_sample_rate=sample_rate,
+        mic_close_grace_seconds=0.02,
     )
 
 

@@ -39,6 +39,7 @@ from pipecat.transports.websocket.fastapi import FastAPIWebsocketTransport
 from pipecat.workers.runner import WorkerRunner
 
 from app.config import Settings, load_settings
+from app.debug_hub import HUB, install_log_sink
 from app.gateway_client import fetch_gateway_pool_status, reload_gateway_pool
 from app.model_providers import (
     apply_partial_update as apply_providers_partial_update,
@@ -165,6 +166,7 @@ async def _cache_ecology_and_food_state(app: FastAPI, bridge: SidecarEventBridge
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    install_log_sink(logger)
     app.state.event_bridge = await _start_event_bridge(_startup_settings)
     app.state.ecology_status = "unknown"
     app.state.food_status = "unknown"
@@ -870,6 +872,42 @@ async def delete_model_lab_voices(voice_id: str) -> dict:
     return {"ok": True}
 
 
+@app.get("/debug", include_in_schema=False)
+async def debug_page():
+    from fastapi.responses import FileResponse
+
+    return FileResponse(STATIC_DIR / "debug.html")
+
+
+@app.get("/api/debug/snapshot")
+async def debug_snapshot(since: int = 0, limit: int = 120) -> dict:
+    """One JSON document with everything needed to see what the server is doing.
+
+    Sessions (WebRTC + hardware devices) with audio byte counters and the turn in
+    flight, the last turns with per-stage latency, recent protocol events, a log
+    tail, the stack health and the model-gateway pool ranking. Poll with
+    `?since=<seq from the previous reply>` to get only new events/logs.
+    """
+    settings = load_settings()
+    snap = HUB.snapshot(since=since, limit=max(1, min(limit, 500)))
+    bridge = app.state.event_bridge
+    snap["stack"] = {
+        "engine": _resolved_engine,
+        "turn_mode": settings.turn_mode,
+        "stt_pool": stt_priority_order(settings),
+        "tts_pool": tts_priority_order(settings),
+        "sidecar_connected": bool(bridge is not None and bridge.is_connected),
+        "ecology": getattr(app.state, "ecology_status", "unknown"),
+        "food": getattr(app.state, "food_status", "unknown"),
+        "gateway_enabled": settings.model_gateway_enabled,
+        "gateway_url": settings.model_gateway_url,
+    }
+    snap["gateway"] = (
+        await fetch_gateway_pool_status(settings.model_gateway_url) if settings.model_gateway_enabled else None
+    )
+    return snap
+
+
 @app.get("/api/model-providers")
 async def get_model_providers() -> dict:
     """Return the current effective Model Provider configuration (which
@@ -997,8 +1035,10 @@ async def run_bot(
     logger.info(f"Event bridge: {bridge}, connected: {bridge.is_connected if bridge else 'N/A'}")
 
     async def _send_webrtc_message(message: dict) -> None:
+        HUB.record(conn_id, "out", message)
         webrtc_connection.send_app_message(message)
 
+    HUB.open_session(conn_id, "webrtc")
     event_sink = _create_session_event_sink(bridge, _send_webrtc_message)
 
     speech_queue_holder: list[SpeechQueue] = []
@@ -1012,6 +1052,7 @@ async def run_bot(
     @webrtc_connection.event_handler("closed")
     async def _on_closed(connection: SmallWebRTCConnection) -> None:
         logger.info(f"[conn:{conn_id}] Connection closed, cancelling pipeline worker")
+        HUB.close_session(conn_id)
         if forwarder_task is not None:
             forwarder_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -1036,10 +1077,16 @@ async def device_ws(websocket: WebSocket) -> None:
     requested_mode = websocket.query_params.get("turn_mode", "manual").strip().lower()
     turn_mode = requested_mode if requested_mode in ("manual", "auto") else "manual"
     logger.info(f"[conn:{conn_id}] Hardware device connected (turn_mode={turn_mode})")
+    HUB.open_session(
+        conn_id,
+        "device",
+        {"turn_mode": turn_mode, "peer": getattr(websocket.client, "host", "?")},
+    )
 
     send_lock = asyncio.Lock()
 
     async def _send_ws_json(message: dict) -> None:
+        HUB.record(conn_id, "out", message)
         async with send_lock:
             await websocket.send_text(json_module.dumps(message, ensure_ascii=False))
 
@@ -1047,6 +1094,7 @@ async def device_ws(websocket: WebSocket) -> None:
     transport_holder: list[FastAPIWebsocketTransport] = []
 
     async def _on_control_message(payload: dict) -> None:
+        HUB.record(conn_id, "in", payload)
         msg_type = payload.get("type")
         if msg_type == "hello":
             await _send_ws_json(
@@ -1072,6 +1120,7 @@ async def device_ws(websocket: WebSocket) -> None:
         sample_rate=16000,
         num_channels=1,
         on_control_message=_on_control_message,
+        on_audio=lambda direction, nbytes: HUB.audio(conn_id, direction, nbytes),
     )
     bridge = app.state.event_bridge
     event_sink = _create_session_event_sink(bridge, _send_ws_json)
@@ -1089,6 +1138,7 @@ async def device_ws(websocket: WebSocket) -> None:
     forwarder_task = _start_sidecar_forwarder(bridge, speech_queue, _send_ws_json)
 
     async def _cleanup() -> None:
+        HUB.close_session(conn_id)
         if forwarder_task is not None:
             forwarder_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

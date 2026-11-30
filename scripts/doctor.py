@@ -25,6 +25,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import ports  # noqa: E402  -- scripts/ports.py: the one port table (scripts/ports.env)
 
 OK, WARN, FAIL = "ok", "warn", "FAIL"
 ICON = {OK: "✓", WARN: "!", FAIL: "✗"}
@@ -52,7 +54,7 @@ LLM_KEYS = {
     "openrouter": ("OpenRouter", "OPENROUTER_API_KEY"),
     "openai": ("OpenAI", "OPENAI_API_KEY"),
 }
-PORTS = {"sidecar": 8765, "gateway": 7870, "backend": 7860, "frontend": 1420}
+PORTS = ports.resolve_ports()
 
 
 @dataclass

@@ -42,7 +42,7 @@ flowchart LR
     end
 
     subgraph Runtime["agent-runtime sidecar（本包）"]
-        WS["RuntimeWebSocketServer\n127.0.0.1:8765/events"]
+        WS["RuntimeWebSocketServer\n127.0.0.1:7861/events"]
         Brain["路由 / 任务 / 生态 / 经济\n（下一节展开）"]
         WS --> Brain
     end
