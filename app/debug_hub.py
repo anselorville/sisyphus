@@ -8,6 +8,11 @@ human and a debugging agent read the same snapshot (`curl .../api/debug/snapshot
 
 Nothing here touches audio payloads, only sizes/counters, and every buffer is
 bounded, so it is safe to leave on permanently.
+
+The device link has its own block (`snapshot()["device"]`). A refused handshake
+never gets a session, so refusals are counted separately, and the close code the
+device sent is kept with its session. A device that has not connected since the
+backend started then reads as "0 attempts", not as silence.
 """
 
 from __future__ import annotations
@@ -27,13 +32,23 @@ def _now() -> float:
 
 
 class DebugHub:
-    def __init__(self, max_events: int = 600, max_logs: int = 800, max_turns: int = 30) -> None:
+    def __init__(
+        self,
+        max_events: int = 600,
+        max_logs: int = 800,
+        max_turns: int = 30,
+        max_closed_sessions: int = 40,
+    ) -> None:
         self._lock = threading.Lock()
         self._seq = 0
         self._events: collections.deque[dict[str, Any]] = collections.deque(maxlen=max_events)
         self._logs: collections.deque[dict[str, Any]] = collections.deque(maxlen=max_logs)
         self._turns: collections.deque[dict[str, Any]] = collections.deque(maxlen=max_turns)
         self._sessions: dict[str, dict[str, Any]] = {}
+        self._max_closed_sessions = max_closed_sessions
+        self._device_attempts = 0
+        self._device_refused = 0
+        self._device_last_attempt: dict[str, Any] | None = None
         self._started_at = _now()
 
     # ---- sessions -------------------------------------------------------
@@ -60,7 +75,22 @@ class DebugHub:
             if sess is None or sess["closed_at"] is not None:
                 return
             sess["closed_at"] = _now()
-        self.record(sid, "sys", {"type": "session.closed"})
+            self._forget_old_sessions()
+            code = sess.get("close_code")
+        self.record(sid, "sys", {"type": "session.closed", "close_code": code})
+
+    def note_close_code(self, sid: str, code: int | None) -> None:
+        """The close code the peer sent when its socket ended (None: none was sent)."""
+        with self._lock:
+            sess = self._sessions.get(sid)
+            if sess is not None:
+                sess["close_code"] = code
+
+    def _forget_old_sessions(self) -> None:
+        """Keep every live session and only the newest closed ones, so the hub stays bounded."""
+        closed = sorted((s for s in self._sessions.values() if s["closed_at"] is not None), key=lambda s: s["closed_at"])
+        for old in closed[: max(0, len(closed) - self._max_closed_sessions)]:
+            del self._sessions[old["id"]]
 
     def audio(self, sid: str, direction: str, nbytes: int) -> None:
         with self._lock:
@@ -74,6 +104,19 @@ class DebugHub:
             turn = sess["turn"]
             if direction == "out" and turn is not None and turn.get("t_stop") and not turn.get("t_audio"):
                 turn["t_audio"] = now
+
+    # ---- device link (/ws/device) ---------------------------------------
+    def device_handshake(self, peer: str, accepted: bool, reason: str = "") -> None:
+        """Count a /ws/device handshake that reached the handler, accepted or refused.
+
+        A refused handshake never gets a session, so this is its only trace. One
+        that never reaches the handler (wrong path or port) appears in the server log.
+        """
+        with self._lock:
+            self._device_attempts += 1
+            if not accepted:
+                self._device_refused += 1
+            self._device_last_attempt = {"at": _now(), "peer": peer, "accepted": accepted, "reason": reason}
 
     # ---- events ---------------------------------------------------------
     def record(self, sid: str, direction: str, message: dict[str, Any]) -> None:
@@ -151,6 +194,33 @@ class DebugHub:
             "to_first_audio_ms": self._ms(t["t_audio"], stop), "to_task_done_ms": self._ms(t["t_done"], stop),
         }
 
+    def _device_view(self, sessions: list[dict[str, Any]], now: float) -> dict[str, Any]:
+        """The hardware terminal's link in one block: is it up now, and what happened last."""
+        devices = [s for s in sessions if s["kind"] == "device"]
+        current = next((s for s in devices if s["active"]), None)
+        closed = [s for s in devices if not s["active"]]
+        last = max(closed, key=lambda s: s["closed_at"]) if closed else None
+        return {
+            "since": self._started_at,
+            "connected": current is not None,
+            "current": None if current is None else {
+                "id": current["id"],
+                "peer": current["meta"].get("peer", "?"),
+                "turn_mode": current["meta"].get("turn_mode", "?"),
+                "connected_at": current["connected_at"],
+                "idle_s": current["idle_s"],
+            },
+            "attempts": self._device_attempts,
+            "refused": self._device_refused,
+            "last_attempt": None if self._device_last_attempt is None else dict(self._device_last_attempt),
+            "last_disconnect": None if last is None else {
+                "at": last["closed_at"],
+                "peer": last["meta"].get("peer", "?"),
+                "code": last.get("close_code"),
+                "connected_s": round(last["closed_at"] - last["connected_at"], 1),
+            },
+        }
+
     def snapshot(self, since: int = 0, limit: int = 120) -> dict[str, Any]:
         now = _now()
         with self._lock:
@@ -165,8 +235,9 @@ class DebugHub:
             events = [e for e in self._events if e["seq"] > since][-limit:]
             logs = [e for e in self._logs if e["seq"] > since][-limit:]
             turns = [self._turn_view(t) for t in list(self._turns)[-15:]][::-1]
+            device = self._device_view(sessions, now)
             return {"now": now, "uptime_s": round(now - self._started_at, 1), "seq": self._seq,
-                    "sessions": sessions[:20], "turns": turns, "events": events, "logs": logs}
+                    "sessions": sessions[:20], "device": device, "turns": turns, "events": events, "logs": logs}
 
 
 HUB = DebugHub()
@@ -178,3 +249,22 @@ def install_log_sink(loguru_logger: Any) -> None:
     if not _log_installed:
         loguru_logger.add(HUB.log_sink, level="INFO", enqueue=False)
         _log_installed = True
+
+
+def watch_close_code(websocket: Any, sid: str, hub: DebugHub | None = None) -> None:
+    """Record the close code the peer sent when its socket ends.
+
+    Starlette's receive_text/receive_bytes and Pipecat's transport all read through
+    `websocket.receive()`, so wrapping that one call sees the `websocket.disconnect`
+    message, with the code the device sent, before anything reacts to it.
+    """
+    target = HUB if hub is None else hub
+    receive = websocket.receive
+
+    async def receive_and_note_close() -> Any:
+        message = await receive()
+        if message.get("type") == "websocket.disconnect":
+            target.note_close_code(sid, message.get("code"))
+        return message
+
+    websocket.receive = receive_and_note_close

@@ -39,7 +39,7 @@ from pipecat.transports.websocket.fastapi import FastAPIWebsocketTransport
 from pipecat.workers.runner import WorkerRunner
 
 from app.config import Settings, load_settings
-from app.debug_hub import HUB, install_log_sink
+from app.debug_hub import HUB, install_log_sink, watch_close_code
 from app.gateway_client import fetch_gateway_pool_status, reload_gateway_pool
 from app.model_providers import (
     apply_partial_update as apply_providers_partial_update,
@@ -1068,20 +1068,20 @@ async def run_bot(
 async def device_ws(websocket: WebSocket) -> None:
     """Hardware voice terminal WebSocket endpoint (16 kHz PCM16 + JSON control/events)."""
     settings = load_settings()
+    peer = getattr(websocket.client, "host", "?")
     if not is_device_authorized(websocket, settings.device_token):
+        HUB.device_handshake(peer, accepted=False, reason="bad or missing device token")
         await websocket.close(code=1008)
         return
 
+    HUB.device_handshake(peer, accepted=True)
     await websocket.accept()
     conn_id = f"dev-{secrets.token_hex(4)}"
     requested_mode = websocket.query_params.get("turn_mode", "manual").strip().lower()
     turn_mode = requested_mode if requested_mode in ("manual", "auto") else "manual"
     logger.info(f"[conn:{conn_id}] Hardware device connected (turn_mode={turn_mode})")
-    HUB.open_session(
-        conn_id,
-        "device",
-        {"turn_mode": turn_mode, "peer": getattr(websocket.client, "host", "?")},
-    )
+    HUB.open_session(conn_id, "device", {"turn_mode": turn_mode, "peer": peer})
+    watch_close_code(websocket, conn_id)
 
     send_lock = asyncio.Lock()
 

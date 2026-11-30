@@ -30,6 +30,7 @@
   <h1>Sisyphus · Debug</h1>
   <span id="p-sidecar" class="pill">sidecar</span>
   <span id="p-gateway" class="pill">gateway</span>
+  <span id="p-device" class="pill">device</span>
   <span id="p-mode" class="pill">—</span>
   <span id="p-up" class="pill">—</span>
   <span style="flex:1"></span>
@@ -38,6 +39,7 @@
 <main>
   <section class="wide"><h2>Sessions (WebRTC / hardware)</h2><table id="sessions"></table></section>
   <section class="wide"><h2>Recent turns — latency measured from mic close (ms)</h2><table id="turns"></table></section>
+  <section><h2>Device link (/ws/device)</h2><table id="device"></table></section>
   <section><h2>Model pool — TTS</h2><table id="pool-speech"></table></section>
   <section><h2>Model pool — ASR</h2><table id="pool-asr"></table></section>
   <section><h2>Protocol events</h2><div id="events" class="ev"></div></section>
@@ -63,6 +65,19 @@ function pushLines(box, buf, items, render, cap) {
   items.forEach((i) => buf.push(i)); while (buf.length > cap) buf.shift();
   box.replaceChildren(...buf.map(render)); if (stick) box.scrollTop = box.scrollHeight;
 }
+function renderDevice(d) {
+  if (!d) { pill($("p-device"), "device ?", ""); return; }
+  const cur = d.current;
+  pill($("p-device"), cur ? `device ✓ ${cur.peer}` : `device ✗ (${d.attempts} tries)`, cur ? "ok" : "warn");
+  const rows = [
+    ["state", cur ? { text: `connected · ${cur.peer} · ${cur.turn_mode} turns`, cls: "out" } : { text: "not connected", cls: "lvl-ERROR" }],
+    ["backend started", clock(d.since)],
+    ["attempts / refused", `${d.attempts} / ${d.refused}`],
+  ];
+  if (d.last_attempt) rows.push(["last attempt", `${clock(d.last_attempt.at)} · ${d.last_attempt.peer} · ${d.last_attempt.accepted ? "accepted" : "refused: " + d.last_attempt.reason}`]);
+  if (d.last_disconnect) rows.push(["last session", `${d.last_disconnect.peer} · ended ${clock(d.last_disconnect.at)} after ${d.last_disconnect.connected_s}s · close ${d.last_disconnect.code ?? "none"}`]);
+  fillTable($("device"), ["field", "value"], rows);
+}
 function renderPool(el, rows) {
   fillTable(el, ["provider", "状态", "综合", "普通话", "效率", "calls", "ttfb/total ms", "last error"],
     (rows || []).map((r) => [
@@ -83,6 +98,7 @@ async function tick() {
       s.sessions.map((x) => [x.id, x.kind, x.meta.peer || "", { text: x.active ? "connected" : "closed", cls: x.active ? "out" : "t" }, x.idle_s + "s",
         { text: (x.audio_in_bytes / 1024).toFixed(0), cls: "n" }, { text: (x.audio_out_bytes / 1024).toFixed(0), cls: "n" },
         `${x.messages_in}/${x.messages_out}`, x.current_turn ? (x.current_turn.user || "listening…") : ""]));
+    renderDevice(s.device);
     fillTable($("turns"), ["session", "说", "回", "说话时长", "→转写", "→首句文字", "→首包音频", "→任务完成"],
       s.turns.map((t) => [t.session, (t.discarded ? "[discard] " : "") + t.user.slice(0, 28), t.agent.slice(0, 36), ms(t.speech_ms), ms(t.to_transcript_ms), ms(t.to_agent_text_ms), ms(t.to_first_audio_ms), ms(t.to_task_done_ms)]));
     renderPool($("pool-speech"), s.gateway && s.gateway.speech);

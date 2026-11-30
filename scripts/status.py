@@ -9,6 +9,8 @@ Answers the questions that used to take a pile of lsof / ps / curl calls:
   - did the process start BEFORE the code it runs was last changed? (Then the
     old code is what answers requests and a fix "does not take effect".)
   - is the backend connected to the sidecar, and who is connected now?
+  - is the hardware terminal (sisyphus-voice) connected? If not: did it try
+    since the backend started, was it refused, and how did its last session end?
 
     python3 scripts/status.py            # text
     python3 scripts/status.py --json     # for scripts and agents
@@ -187,6 +189,7 @@ def health(resolved: dict[str, int]) -> dict:
         }
         snapshot = get_json(f"http://127.0.0.1:{resolved['backend']}/api/debug/snapshot?limit=1")
         if snapshot:
+            out["device"], out["now"] = snapshot.get("device"), snapshot.get("now")
             for session in snapshot.get("sessions", []):
                 if session.get("active"):
                     meta = session.get("meta") or {}
@@ -203,6 +206,67 @@ def health(resolved: dict[str, int]) -> dict:
     if gateway:
         out["gateway"] = {key: gateway.get(key) for key in ("status", "profile", "warm_minimax_slots")}
     return out
+
+
+# Close codes a device or the transport sends, in words for the status line.
+CLOSE_CODES = {
+    1000: "closed by the device",
+    1001: "device going away",
+    1006: "dropped without a close frame",
+    1008: "refused by policy",
+    1011: "server error",
+    1012: "server restarting",
+}
+
+
+def _clock(epoch: float) -> str:
+    return dt.datetime.fromtimestamp(epoch).strftime("%H:%M:%S")
+
+
+def _ago(seconds: float) -> str:
+    seconds = max(0, round(seconds))
+    return f"{seconds}s" if seconds < 120 else f"{seconds // 60}m"
+
+
+def describe_device(device: dict | None, now: float | None) -> list[str]:
+    """What the backend knows about the hardware terminal's link, in plain lines.
+
+    The backend sees only what reached it: each handshake and its outcome, and each
+    session with the close code the device sent. A device that never reaches the
+    backend leaves no trace, so "no attempt" points at the device's power or network,
+    not at the server.
+    """
+    if not device:
+        return []
+    current = device.get("current")
+    if current:
+        return [
+            f"device: connected from {current['peer']} since {_clock(current['connected_at'])} "
+            f"({current['turn_mode']} turns, idle {current['idle_s']}s)"
+        ]
+    attempts, refused = device["attempts"], device["refused"]
+    since = _clock(device["since"])
+    if attempts == 0:
+        lines = [
+            f"device: not connected. No connection attempt since backend start {since}. "
+            "If it was connected before this restart and has not come back, power-cycle it."
+        ]
+    else:
+        lines = [f"device: not connected. {attempts} attempt(s) since backend start {since}: {attempts - refused} accepted, {refused} refused."]
+    last = device.get("last_attempt")
+    if last:
+        outcome = "accepted" if last["accepted"] else f"refused ({last['reason']})"
+        age = "" if now is None else f", {_ago(now - last['at'])} ago"
+        lines.append(f"  last attempt {_clock(last['at'])} from {last['peer']}: {outcome}{age}")
+    gone = device.get("last_disconnect")
+    if gone:
+        code = gone["code"]
+        if code is None:
+            code_text = "no close code (the server ended it, or the device sent none)"
+        else:
+            code_text = f"close code {code}" + (f" ({CLOSE_CODES[code]})" if code in CLOSE_CODES else "")
+        lines.append(f"  last session from {gone['peer']} ended {_clock(gone['at'])} after {gone['connected_s']}s, {code_text}")
+    return lines
 
 
 def render(services: list[Service], facts: dict, overridden: dict[str, int | None]) -> str:
@@ -232,11 +296,13 @@ def render(services: list[Service], facts: dict, overridden: dict[str, int | Non
             lines.append(f"STALE {service.name}: started {service.started:%H:%M:%S}, but {what} changed -- scripts/start.sh reloads it")
     if any(value is not None for value in overridden.values()):
         lines.append("ports overridden from .env or the environment: " + ", ".join(f"{ports.VARIABLES[k]}={v}" for k, v in overridden.items() if v is not None))
-    sessions = facts.get("sessions") or []
-    if sessions:
-        lines.append("connected: " + "; ".join(f"{s['id']} {s['kind']} {s['peer']} ({s['turn_mode']}, idle {s['idle_s']}s)" for s in sessions))
-    elif facts.get("backend"):
-        lines.append("connected: nobody yet")
+    if facts.get("backend"):
+        lines.extend(describe_device(facts.get("device"), facts.get("now")))
+        browsers = [s for s in facts.get("sessions") or [] if s["kind"] != "device"]
+        if browsers:
+            lines.append("browser: " + "; ".join(f"{s['kind']} {s['peer']} ({s['turn_mode']}, idle {s['idle_s']}s)" for s in browsers))
+        else:
+            lines.append("browser: nobody connected")
     return "\n".join(lines)
 
 
