@@ -190,7 +190,7 @@ class SlowAnswerSession extends QuietSession {
   }
 }
 
-async function ackHarness(session: SlowAnswerSession) {
+async function ackHarness(session: SlowAnswerSession, timing = { graceMs: 30, safetyMs: 150 }) {
   const db = await DatabaseClient.open(join(tempDir, `${randomUUID()}.sqlite3`));
   const registry = new RoleManifestRegistry();
   for (const m of [GENERAL_ROLE_MANIFEST, WEB_ROLE_MANIFEST, MAIL_ROLE_MANIFEST]) registry.register(m);
@@ -205,11 +205,11 @@ async function ackHarness(session: SlowAnswerSession) {
     reflexRouter,
     sessionManager,
     voiceHerald: new VoiceHerald(),
-    trafficCommander: new TrafficCommander({ ackGraceMs: 30, ackGenerator: new AckGenerator() }),
+    trafficCommander: new TrafficCommander({ ackGraceMs: timing.graceMs, ackGenerator: new AckGenerator() }),
     server,
     roleRegistry: registry,
-    ackGraceMs: 30,
-    immediateAckSafetyMs: 150,
+    ackGraceMs: timing.graceMs,
+    immediateAckSafetyMs: timing.safetyMs,
     eventLog: (e) => logged.push(e),
     turnDecider: new TurnDecider({ engine: new DecisionEngine({ client, mode: "off" }), reflex: reflexRouter, ackMode: "shadow" }),
   });
@@ -225,10 +225,11 @@ async function until(condition: () => boolean, timeoutMs = 2_000): Promise<void>
 
 describe("TaskExecutor + ack gate", () => {
   it("says no 'let me check' before answering a greeting", async () => {
-    const { db, executor, receipts, logged } = await ackHarness(new SlowAnswerSession(80));
+    // The answer starts far inside the safety window, so the neutral ack must never be spoken.
+    const { db, executor, receipts, logged } = await ackHarness(new SlowAnswerSession(40), { graceMs: 30, safetyMs: 400 });
 
     await executor.onVoiceTranscript("请用一句话介绍你自己。", "conv-a1");
-    await wait(140);
+    await until(() => logged.some((e) => e.type === "turn.trace")); // the turn clears its ack timer before tracing
 
     expect(receipts()).toEqual([]);
     expect(logged.find((e) => e.type === "turn.trace")?.payload).toMatchObject({ ack: "immediate" });
@@ -236,20 +237,24 @@ describe("TaskExecutor + ack gate", () => {
   });
 
   it("still breaks a long silence on a greeting with a neutral ack", async () => {
-    const { db, executor, receipts } = await ackHarness(new SlowAnswerSession(260));
+    // The answer comes long after the safety window, so the neutral ack has to be spoken first.
+    const { db, executor, receipts, logged } = await ackHarness(new SlowAnswerSession(700), { graceMs: 30, safetyMs: 150 });
 
     await executor.onVoiceTranscript("你好", "conv-a2");
-    await wait(320);
+    await until(() => receipts().length > 0, 5_000);
+    await until(() => logged.some((e) => e.type === "turn.trace"), 5_000);
 
     expect(receipts()).toEqual(["嗯，稍等。"]);
     await db.close();
   });
 
   it("words the ack for a lookup as a lookup", async () => {
-    const { db, executor, receipts } = await ackHarness(new SlowAnswerSession(80));
+    // The answer comes long after the grace period, so the receipt has to be spoken first.
+    const { db, executor, receipts, logged } = await ackHarness(new SlowAnswerSession(700), { graceMs: 30, safetyMs: 150 });
 
     await executor.onVoiceTranscript("帮我查一下明天上海的天气", "conv-a3");
-    await wait(140);
+    await until(() => receipts().length > 0, 5_000);
+    await until(() => logged.some((e) => e.type === "turn.trace"), 5_000);
 
     expect(receipts()).toHaveLength(1);
     expect(receipts()[0]).toMatch(/查|搜/);
