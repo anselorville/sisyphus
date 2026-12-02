@@ -22,7 +22,7 @@ import type { PiSession, PiSessionProvider } from "../../src/roles/types.js";
 import { ReflexRouter } from "../../src/routing/reflex-router.js";
 import { TrafficCommander } from "../../src/voice/traffic-commander.js";
 import { VoiceHerald } from "../../src/voice/voice-herald.js";
-import type { RealtimeEvent } from "../../src/protocol/events.js";
+import type { RealtimeEvent, RealtimeEventType } from "../../src/protocol/events.js";
 import type { RuntimeWebSocketServer } from "../../src/transport/websocket-server.js";
 
 function delay(ms: number): Promise<void> {
@@ -144,6 +144,47 @@ class DelayPiSession extends TestPiSession {
   }
 }
 
+/**
+ * Streams one sentence, waits to be released, then streams a second one --
+ * so a test can send `voice.speech.cancel` while the answer is still being
+ * produced, the way a real user interrupts mid-reply.
+ */
+class GatedPiSession extends TestPiSession {
+  readonly firstSentence = "第一句话已经说完了。";
+  readonly secondSentence = "第二句话不该被说出来。";
+  private release: (() => void) | undefined;
+  private readonly firstSentenceEmitted: Promise<void>;
+  private signalFirstSentence!: () => void;
+
+  constructor() {
+    super();
+    this.firstSentenceEmitted = new Promise<void>((resolve) => {
+      this.signalFirstSentence = resolve;
+    });
+  }
+
+  async prompt(): Promise<void> {
+    this.emit(agentStartEvent());
+    await delay(10);
+    this.emit(textDeltaEvent(this.firstSentence));
+    this.signalFirstSentence();
+    await new Promise<void>((resolve) => {
+      this.release = resolve;
+    });
+    this.emit(textDeltaEvent(this.secondSentence));
+    this.emit(agentEndEvent());
+  }
+
+  waitForFirstSentence(): Promise<void> {
+    return this.firstSentenceEmitted;
+  }
+
+  finishAnswer(): void {
+    this.release?.();
+    this.release = undefined;
+  }
+}
+
 class SlowToolPiSession extends TestPiSession {
   readonly promptedTexts: string[] = [];
 
@@ -231,6 +272,17 @@ function eventsOfType(captured: RealtimeEvent[], type: string): RealtimeEvent[] 
   return captured.filter((e) => e.type === type);
 }
 
+function inboundEvent(type: RealtimeEventType, payload: Record<string, unknown>): RealtimeEvent {
+  return {
+    event_id: randomUUID(),
+    sequence: 1,
+    source: "pipecat",
+    type,
+    timestamp: new Date().toISOString(),
+    payload,
+  };
+}
+
 function taskIdFromTerminal(captured: RealtimeEvent[]): string | undefined {
   for (const type of ["task.completed", "task.failed", "task.cancelled"]) {
     const event = eventsOfType(captured, type)[0];
@@ -302,6 +354,51 @@ describe("Scenario: basic voice loop", () => {
 
     const taskId = taskIdFromTerminal(captured);
     expect(taskNest.get(taskId ?? "")?.roleId).toBe("web");
+
+    await db.close();
+  });
+});
+
+describe("Scenario: user interrupts a running answer", () => {
+  it("stops speaking the rest of the answer after voice.speech.cancel", async () => {
+    const gated = new GatedPiSession();
+    const { db, executor, captured } = await makeHarness(gated);
+
+    await executor.onVoiceTranscript("介绍一下你自己", "conv-interrupt", "evt-interrupt");
+    await gated.waitForFirstSentence();
+    await delay(60);
+    expect(speechTexts(captured).some((t) => t.includes("第一句话"))).toBe(true);
+
+    // The user presses the talk button / starts speaking mid-answer.
+    await executor.handleInboundEvent(inboundEvent("voice.speech.cancel", { reason: "barge_in" }), "conn-1");
+    gated.finishAnswer();
+    await delay(150);
+
+    expect(speechTexts(captured).some((t) => t.includes("第二句话"))).toBe(false);
+    // Cutting the speech must not cut the work: the task still finishes.
+    expect(eventsOfType(captured, "task.completed")).toHaveLength(1);
+
+    await db.close();
+  });
+
+  it("speaks again once the next turn's transcript arrives", async () => {
+    const gated = new GatedPiSession();
+    const { db, executor, captured } = await makeHarness(gated);
+
+    await executor.onVoiceTranscript("介绍一下你自己", "conv-resume", "evt-resume");
+    await gated.waitForFirstSentence();
+    await delay(60);
+    await executor.handleInboundEvent(inboundEvent("voice.speech.cancel", { reason: "barge_in" }), "conn-1");
+
+    // The next turn begins: a final transcript re-enables speech. A one-word
+    // utterance is used on purpose -- it is ignored as a request (too short)
+    // but still marks the new turn.
+    await executor.handleInboundEvent(inboundEvent("voice.transcript.final", { text: "嗯" }), "conn-1");
+
+    gated.finishAnswer();
+    await delay(150);
+
+    expect(speechTexts(captured).some((t) => t.includes("第二句话"))).toBe(true);
 
     await db.close();
   });

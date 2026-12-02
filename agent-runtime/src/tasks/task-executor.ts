@@ -122,6 +122,14 @@ export class TaskExecutor {
   private readonly nextSequence: () => number;
   private activeTask: ActiveTaskInfo | undefined;
   private activeFillerScheduler: LongTaskFillerScheduler | undefined;
+  /**
+   * Set by `voice.speech.cancel` (barge-in or an explicit device interrupt)
+   * and cleared by the next final transcript: while set, nothing is spoken.
+   * Cancelling playback is not enough on its own -- a running task keeps
+   * producing the rest of its answer, and speaking that into the silence the
+   * user just asked for is exactly the "它还在说" failure.
+   */
+  private speechSuppressed = false;
   private readonly pendingQueue: QueuedTurn[] = [];
 
   constructor(options: TaskExecutorOptions) {
@@ -150,9 +158,17 @@ export class TaskExecutor {
   handleInboundEvent = async (event: RealtimeEvent, connectionId: string): Promise<void> => {
     if (event.type === "voice.speech.cancel") {
       this.activeFillerScheduler?.stop();
+      // The user cut the current answer off. Stopping playback in the media
+      // plane only silences what was already synthesized: this task keeps
+      // streaming the rest of its answer, and without this latch every
+      // remaining sentence would be spoken into the silence the user just
+      // asked for. The next final transcript is the next turn, and re-enables
+      // speech (see below).
+      this.speechSuppressed = true;
       return;
     }
     if (event.type !== "voice.transcript.final") return;
+    this.speechSuppressed = false;
     const raw = event.payload["text"];
     const text = typeof raw === "string" ? raw.trim() : "";
     // Filler fragments ("那", "嗯", "啊") from VAD splits at mid-speech
@@ -568,6 +584,10 @@ export class TaskExecutor {
   }
 
   private deliverSpeech(directive: SpeechDirective, taskId: string, interactionId: string, trace?: TurnTrace): boolean {
+    if (this.speechSuppressed) {
+      console.log(`[task-executor] SPEECH-SUPPRESSED kind=${directive.kind} "${directive.text.slice(0, 60)}"`);
+      return false;
+    }
     console.log(`[task-executor] SPEECH kind=${directive.kind} "${directive.text.slice(0, 60)}"`);
     trace?.speech(directive.kind);
     const event = this.buildEvent("voice.speech.enqueue", taskId, interactionId, {
