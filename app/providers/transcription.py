@@ -62,6 +62,15 @@ ASSEMBLYAI_BILINGUAL_PROMPT = "Transcribe Mandarin Chinese and English. The spea
 DEFAULT_STT_ATTEMPT_TIMEOUT_S = 10.0
 DEFAULT_STREAMING_FALLBACK_GRACE_S = 1.0
 _MIN_FALLBACK_SPEECH_PCM_BYTES = 3200  # ~100ms at 16kHz 16-bit mono
+_WAV_HEADER_BYTES = 44
+
+
+def _wav_audio_ms(wav_bytes: bytes, rate: int) -> float:
+    """Duration of the PCM payload in a WAV produced by ``_pcm_to_wav``."""
+    pcm_len = max(0, len(wav_bytes) - _WAV_HEADER_BYTES)
+    return pcm_len / (rate * 2) * 1000.0
+
+
 STREAMING_STT_PROVIDERS = frozenset({"assemblyai", "deepgram"})
 
 
@@ -478,6 +487,8 @@ class PooledSTTService(STTService):
         rate: int,
         exclude_pid: str | None = None,
     ) -> None:
+        audio_ms = _wav_audio_ms(wav_bytes, rate)
+
         if self._gateway_url and exclude_pid is None:
             started = time.monotonic()
             try:
@@ -500,7 +511,18 @@ class PooledSTTService(STTService):
                     )
                     tf.finalized = True
                     await self.push_frame(tf, FrameDirection.DOWNSTREAM)
-                return
+                    return
+                # The gateway answered but heard nothing. That is a legitimate
+                # result for silence, but it is also exactly what an empty or
+                # mis-routed upload looks like -- so say so instead of silently
+                # ending the turn, and let the Python pool (a superset of the
+                # gateway's providers) take a second look at real speech.
+                logger.warning(
+                    f"[stt-pool] gateway provider={gw_pid or 'unknown'} returned an empty "
+                    f"transcript for {audio_ms:.0f}ms of audio; trying Python pool"
+                )
+                if len(wav_bytes) - _WAV_HEADER_BYTES < _MIN_FALLBACK_SPEECH_PCM_BYTES:
+                    return
             except GatewayUnavailableError as exc:
                 logger.debug(
                     f"[stt-pool] Rust gateway unavailable ({exc}); falling back to Python pool"
@@ -516,6 +538,7 @@ class PooledSTTService(STTService):
             if pid != exclude_pid
         ]
         failures: list[str] = []
+        empty_pids: list[str] = []
 
         for idx, pid in enumerate(candidates):
             candidate = self._segmented_services.get(pid)
@@ -539,13 +562,24 @@ class PooledSTTService(STTService):
                     async for out in candidate.run_stt(wav_bytes):
                         if isinstance(out, ErrorFrame):
                             raise RuntimeError(out.error)
-                        if isinstance(out, TranscriptionFrame):
+                        if isinstance(out, TranscriptionFrame) and out.text.strip():
                             out.finalized = True
                             emitted_frames.append(out)
 
                 await asyncio.wait_for(_consume(), timeout=self._attempt_timeout_s)
                 elapsed_ms = (time.monotonic() - started) * 1000.0
                 self._health.record_success(pid, elapsed_ms)
+                if not emitted_frames:
+                    # Provider worked but heard nothing: not a failure (silence is
+                    # legal), yet it must not end the turn silently -- a later
+                    # provider may still transcribe the same utterance.
+                    empty_pids.append(pid)
+                    next_pid = candidates[idx + 1] if idx + 1 < len(candidates) else "none"
+                    logger.warning(
+                        f"[stt-pool] provider={pid} returned an empty transcript for "
+                        f"{audio_ms:.0f}ms of audio, next_priority={next_pid}"
+                    )
+                    continue
                 for tf in emitted_frames:
                     await self.push_frame(tf, FrameDirection.DOWNSTREAM)
                 return
@@ -565,6 +599,11 @@ class PooledSTTService(STTService):
                     f"[stt-pool] provider={pid} failed ({err_msg}), next_priority={next_pid}"
                 )
 
+        if empty_pids:
+            logger.warning(
+                f"[stt-pool] no provider heard speech in {audio_ms:.0f}ms of audio "
+                f"(empty transcripts from: {', '.join(empty_pids)})"
+            )
         if failures:
             await self.push_frame(
                 ErrorFrame(error=f"All pooled STT providers failed: {'; '.join(failures)}"),

@@ -438,3 +438,99 @@ def test_pooled_stt_uses_gateway_for_segmented_pool() -> None:
         assert tfs[0].text == "打开 Rust 网关"
 
     asyncio.run(_run())
+
+
+def test_pooled_stt_tries_next_provider_when_one_returns_empty_transcript() -> None:
+    """A provider that hears nothing must not end the turn silently.
+
+    Silence from one ASR is not a provider failure, but the next candidate may
+    still transcribe the same utterance -- and a dropped turn with no log is
+    indistinguishable from a dead microphone.
+    """
+    health = ProviderPoolHealth()
+    attempts: list[str] = []
+
+    def segmented_factory(pid: str) -> STTService:
+        attempts.append(pid)
+        return _FakeSegmentedSTT(pid, text="" if pid == "minimax" else "明天天气怎么样")
+
+    async def _run() -> None:
+        pool = PooledSTTService(
+            providers=["minimax", "zhipu"],
+            factory_for=segmented_factory,
+            health=health,
+        )
+        collector = _DownstreamCollector()
+        worker = PipelineWorker(
+            Pipeline([pool, collector]),
+            cancel_on_idle_timeout=False,
+            params=PipelineParams(audio_in_sample_rate=16000),
+        )
+        runner = WorkerRunner(handle_sigint=False)
+        await runner.add_workers(worker)
+        await worker.queue_frame(VADUserStartedSpeakingFrame())
+        await worker.queue_frame(
+            InputAudioRawFrame(audio=b"\x01\x02" * 8000, sample_rate=16000, num_channels=1)
+        )
+        await worker.queue_frame(VADUserStoppedSpeakingFrame())
+        await worker.queue_frame(EndFrame())
+        await runner.run()
+
+        tfs = [f for f in collector.frames if isinstance(f, TranscriptionFrame)]
+        assert [t.text for t in tfs] == ["明天天气怎么样"]
+        assert attempts == ["minimax", "zhipu"]
+        # An empty transcript is not the provider's fault, so it stays healthy.
+        assert health.is_available("minimax")
+        assert not [f for f in collector.frames if isinstance(f, ErrorFrame)]
+
+    asyncio.run(_run())
+
+
+def test_pooled_stt_gateway_empty_transcript_falls_back_to_python_pool() -> None:
+    """An empty gateway transcript falls back instead of silently dropping the turn."""
+    health = ProviderPoolHealth()
+    attempts: list[str] = []
+
+    def segmented_factory(pid: str) -> STTService:
+        attempts.append(pid)
+        return _FakeSegmentedSTT(pid, text="今天几号")
+
+    async def _run() -> None:
+        pool = PooledSTTService(
+            providers=["minimax", "mimo"],
+            factory_for=segmented_factory,
+            health=health,
+            gateway_url="http://127.0.0.1:7862",
+        )
+        collector = _DownstreamCollector()
+        worker = PipelineWorker(
+            Pipeline([pool, collector]),
+            cancel_on_idle_timeout=False,
+            params=PipelineParams(audio_in_sample_rate=16000),
+        )
+        runner = WorkerRunner(handle_sigint=False)
+        await runner.add_workers(worker)
+
+        with patch(
+            "app.providers.transcription.transcribe_via_gateway",
+            return_value={
+                "text": "",
+                "provider": "minimax",
+                "model": "speech-2.8-asr",
+                "total_ms": 380,
+                "hedged": False,
+            },
+        ):
+            await worker.queue_frame(VADUserStartedSpeakingFrame())
+            await worker.queue_frame(
+                InputAudioRawFrame(audio=b"\x01\x02" * 8000, sample_rate=16000, num_channels=1)
+            )
+            await worker.queue_frame(VADUserStoppedSpeakingFrame())
+            await worker.queue_frame(EndFrame())
+            await runner.run()
+
+        tfs = [f for f in collector.frames if isinstance(f, TranscriptionFrame)]
+        assert [t.text for t in tfs] == ["今天几号"]
+        assert attempts == ["minimax"]
+
+    asyncio.run(_run())
