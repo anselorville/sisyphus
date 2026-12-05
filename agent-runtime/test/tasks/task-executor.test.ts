@@ -553,3 +553,26 @@ describe("Three-level acknowledgement flow", () => {
     await db.close();
   });
 });
+
+describe("Scenario: device environment context", () => {
+  it("prepends the device block to the prompt but routes on the raw transcript", async () => {
+    const session = new SlowToolPiSession();
+    const { db, executor, captured } = await makeHarness(session);
+    const block = "[环境]\n位置: 上海市（中国）\n时区: Asia/Shanghai\n现在: 2026-12-06 02:03 周日";
+
+    await executor.handleInboundEvent(
+      inboundEvent("voice.transcript.final", { text: "明天天气怎么样？", context: { prompt: block } }),
+      "conn-device",
+    );
+    await delay(200);
+
+    expect(session.promptedTexts).toHaveLength(1);
+    expect(session.promptedTexts[0]).toContain("位置: 上海市");
+    expect(session.promptedTexts[0]?.endsWith("明天天气怎么样？")).toBe(true);
+    // The task record still shows what the user said, not the injected block.
+    const created = eventsOfType(captured, "task.created")[0];
+    expect(created?.payload["goal"]).toBe("明天天气怎么样？");
+
+    await db.close();
+  });
+});

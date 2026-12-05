@@ -40,6 +40,7 @@ from pipecat.workers.runner import WorkerRunner
 
 from app.config import Settings, load_settings
 from app.debug_hub import HUB, install_log_sink, watch_close_code
+from app.device_context import DeviceContext, build_device_context
 from app.gateway_client import fetch_gateway_pool_status, reload_gateway_pool
 from app.model_providers import (
     apply_partial_update as apply_providers_partial_update,
@@ -945,8 +946,14 @@ async def put_model_providers(request: dict) -> dict:
 def _create_session_event_sink(
     bridge: SidecarEventBridge | None,
     send_client_message,
+    context_provider=None,
 ):
-    """Build an event_sink shared by WebRTC and device WebSocket pipelines."""
+    """Build an event_sink shared by WebRTC and device WebSocket pipelines.
+
+    ``context_provider`` is only supplied for the hardware terminal: it
+    returns the device's environment block (location, timezone, local time)
+    so the agent answers "how is the weather" without asking which city.
+    """
     last_final_text = ""
     last_final_at = 0.0
     dedup_window_s = 3.0
@@ -962,6 +969,13 @@ def _create_session_event_sink(
             last_final_text = text
             last_final_at = now
             logger.info(f"[subtitles] USER -> agent: {text}")
+            if context_provider is not None:
+                with contextlib.suppress(Exception):
+                    device_context = context_provider()
+                    if device_context is not None:
+                        event.payload["context"] = {
+                            "prompt": device_context.prompt_block()
+                        }
             with contextlib.suppress(Exception):
                 await send_client_message(
                     {
@@ -1092,11 +1106,23 @@ async def device_ws(websocket: WebSocket) -> None:
 
     speech_queue_holder: list[SpeechQueue] = []
     transport_holder: list[FastAPIWebsocketTransport] = []
+    device_context_holder: dict[str, DeviceContext | None] = {"value": None}
 
     async def _on_control_message(payload: dict) -> None:
         HUB.record(conn_id, "in", payload)
         msg_type = payload.get("type")
         if msg_type == "hello":
+            try:
+                device_context_holder["value"] = await asyncio.to_thread(
+                    build_device_context, payload
+                )
+                ctx = device_context_holder["value"]
+                logger.info(
+                    f"[conn:{conn_id}] device context: city={ctx.city or 'unknown'} "
+                    f"tz={ctx.timezone or 'local'} ssid={ctx.ssid or 'unknown'}"
+                )
+            except Exception as exc:  # never block the handshake on geolocation
+                logger.warning(f"[conn:{conn_id}] device context unavailable: {exc}")
             await _send_ws_json(
                 {
                     "type": "welcome",
@@ -1123,7 +1149,11 @@ async def device_ws(websocket: WebSocket) -> None:
         on_audio=lambda direction, nbytes: HUB.audio(conn_id, direction, nbytes),
     )
     bridge = app.state.event_bridge
-    event_sink = _create_session_event_sink(bridge, _send_ws_json)
+    event_sink = _create_session_event_sink(
+        bridge,
+        _send_ws_json,
+        context_provider=lambda: device_context_holder["value"],
+    )
     worker = build_device_websocket_worker(
         websocket,
         settings,

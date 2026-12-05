@@ -130,6 +130,13 @@ export class TaskExecutor {
    * user just asked for is exactly the "它还在说" failure.
    */
   private speechSuppressed = false;
+  /**
+   * The device's environment block (location, timezone, local time), sent by
+   * the Python backend with each final transcript. Prepended to the prompt so
+   * "how is the weather" is answered for the room the terminal sits in
+   * instead of asking which city.
+   */
+  private deviceContextBlock: string | undefined;
   private readonly pendingQueue: QueuedTurn[] = [];
 
   constructor(options: TaskExecutorOptions) {
@@ -169,6 +176,13 @@ export class TaskExecutor {
     }
     if (event.type !== "voice.transcript.final") return;
     this.speechSuppressed = false;
+    const deviceContext = event.payload["context"];
+    if (deviceContext !== null && typeof deviceContext === "object") {
+      const prompt = (deviceContext as Record<string, unknown>)["prompt"];
+      if (typeof prompt === "string" && prompt.trim() !== "") {
+        this.deviceContextBlock = prompt.trim();
+      }
+    }
     const raw = event.payload["text"];
     const text = typeof raw === "string" ? raw.trim() : "";
     // Filler fragments ("那", "嗯", "啊") from VAD splits at mid-speech
@@ -622,6 +636,9 @@ export class TaskExecutor {
 
   private async buildPromptWithMemories(text: string): Promise<string> {
     const context: string[] = [];
+    if (this.deviceContextBlock) {
+      context.push(this.deviceContextBlock);
+    }
     if (this.hub) {
       const topicContext = this.hub.buildTopicContext();
       if (topicContext) {
