@@ -79,6 +79,35 @@ class DebugHub:
             code = sess.get("close_code")
         self.record(sid, "sys", {"type": "session.closed", "close_code": code})
 
+    def update_session_meta(self, sid: str, updates: dict[str, Any]) -> None:
+        """Merge device/endpoint metadata (hello capabilities, firmware, OTA URL) into an active session."""
+        if not updates:
+            return
+        with self._lock:
+            sess = self._sessions.get(sid)
+            if sess is not None:
+                sess["meta"].update(updates)
+
+    def active_devices(self) -> list[dict[str, Any]]:
+        """Return currently connected hardware device sessions with copied metadata."""
+        now = _now()
+        with self._lock:
+            devices = [
+                {
+                    "session_id": s["id"],
+                    "connected_at": s["connected_at"],
+                    "last_activity_at": s["last_activity_at"],
+                    "idle_s": round(now - s["last_activity_at"], 1),
+                    "audio_in_bytes": s["audio_in_bytes"],
+                    "audio_out_bytes": s["audio_out_bytes"],
+                    "meta": dict(s["meta"]),
+                }
+                for s in self._sessions.values()
+                if s["kind"] == "device" and s["closed_at"] is None
+            ]
+            devices.sort(key=lambda item: item["connected_at"], reverse=True)
+            return devices
+
     def note_close_code(self, sid: str, code: int | None) -> None:
         """The close code the peer sent when its socket ended (None: none was sent)."""
         with self._lock:

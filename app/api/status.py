@@ -55,8 +55,19 @@ async def status() -> dict[str, Any]:
         "tts_provider": tts_provider_name(_startup_settings),
         "turn_mode": _startup_settings.turn_mode,
         "gateway_enabled": _startup_settings.model_gateway_enabled,
+        "active_devices": len(HUB.active_devices()),
     }
     return payload
+
+
+@router.get("/api/devices")
+async def list_devices() -> dict[str, Any]:
+    """List currently connected ESP32/hardware voice terminals for Serve/Monitor clients."""
+    devices = HUB.active_devices()
+    return {
+        "devices": devices,
+        "serve_mode_recommended": len(devices) > 0,
+    }
 
 
 @router.get("/api/agent-runtime/status")

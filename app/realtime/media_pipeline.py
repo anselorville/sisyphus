@@ -65,13 +65,14 @@ def build_transport_media_pipeline(
     turn_mode_override: str | None = None,
     output_sample_rate: int | None = None,
     mic_close_grace_seconds: float | None = None,
+    sequence: EventSequence | None = None,
 ) -> tuple[Pipeline, dict[str, object]]:
     """Build the STT -> agent-link -> TTS media plane over any Pipecat transport."""
     stt = build_stt(settings)
     sink = event_sink or _ignore_event
-    # One sequence for every event this connection publishes, so the sidecar
-    # sees a single numbering however many processors emit.
-    sequence = EventSequence()
+    # One sequence for every event this process originates (or per connection
+    # when callers don't share one), so the sidecar sees gap-free numbering.
+    sequence = sequence if sequence is not None else EventSequence()
     transcript_events = TranscriptEventProcessor(sink, sequence)
     voice_activity = VoiceActivityEventProcessor(sink, sequence)
     speech_queue = speech_queue if speech_queue is not None else SpeechQueue()
@@ -133,6 +134,8 @@ def build_media_pipeline(
     agent_link: object | None,
     event_sink: EventSink | None = None,
     speech_queue: SpeechQueue | None = None,
+    *,
+    sequence: EventSequence | None = None,
 ) -> tuple[Pipeline, dict[str, object]]:
     """Build the STT -> agent-link -> TTS media plane for one WebRTC connection."""
     transport = SmallWebRTCTransport(
@@ -145,6 +148,7 @@ def build_media_pipeline(
         agent_link,
         event_sink=event_sink,
         speech_queue=speech_queue,
+        sequence=sequence,
     )
 
 
@@ -159,6 +163,7 @@ def build_device_websocket_pipeline(
     turn_mode: str = "manual",
     sample_rate: int = 16000,
     packet_bytes: int = 640,
+    sequence: EventSequence | None = None,
 ) -> tuple[Pipeline, dict[str, object]]:
     """Build the media plane for a hardware device over FastAPI WebSocket."""
     transport = FastAPIWebsocketTransport(
@@ -185,6 +190,7 @@ def build_device_websocket_pipeline(
         turn_mode_override=turn_mode,
         output_sample_rate=sample_rate,
         mic_close_grace_seconds=0.02,
+        sequence=sequence,
     )
 
 
@@ -212,8 +218,15 @@ def build_pipeline_worker(
     event_sink: EventSink | None = None,
     *,
     speech_queue_sink: list[SpeechQueue] | None = None,
+    sequence: EventSequence | None = None,
 ) -> PipelineWorker:
-    pipeline, resources = build_media_pipeline(webrtc_connection, settings, agent_link, event_sink=event_sink)
+    pipeline, resources = build_media_pipeline(
+        webrtc_connection,
+        settings,
+        agent_link,
+        event_sink=event_sink,
+        sequence=sequence,
+    )
     return _worker_from_pipeline(pipeline, resources, speech_queue_sink)
 
 
@@ -227,6 +240,7 @@ def build_device_websocket_worker(
     speech_queue_sink: list[SpeechQueue] | None = None,
     transport_sink: list[FastAPIWebsocketTransport] | None = None,
     turn_mode: str = "manual",
+    sequence: EventSequence | None = None,
 ) -> PipelineWorker:
     pipeline, resources = build_device_websocket_pipeline(
         websocket,
@@ -235,6 +249,7 @@ def build_device_websocket_worker(
         serializer,
         event_sink=event_sink,
         turn_mode=turn_mode,
+        sequence=sequence,
     )
     if transport_sink is not None:
         transport_sink.append(resources["transport"])  # type: ignore[arg-type]

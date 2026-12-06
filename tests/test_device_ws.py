@@ -171,11 +171,31 @@ class DeviceWebSocketEndpointTests(unittest.TestCase):
             mock_runner_cls.side_effect = _InlineRunner
 
             with client.websocket_connect("/ws/device") as ws:
-                ws.send_text(json.dumps({"type": "hello", "board": "esp32-s3-n16r8-kit"}))
+                ws.send_text(
+                    json.dumps(
+                        {
+                            "type": "hello",
+                            "protocol_version": "1.1",
+                            "board": "esp32-s3-n16r8-kit",
+                            "ip": "192.168.1.77",
+                            "fw": "0.1.1",
+                            "capabilities": {"ota_http": True, "ota_port": 80},
+                        }
+                    )
+                )
                 welcome = json.loads(ws.receive_text())
                 self.assertEqual(welcome["type"], "welcome")
+                self.assertEqual(welcome["protocol_version"], "1.1")
                 self.assertEqual(welcome["turn_mode"], "manual")
+                self.assertIn("sidecar_connected", welcome)
                 self.assertEqual(welcome["audio"]["sample_rate"], 16000)
+
+                from app.debug_hub import HUB
+
+                devices = HUB.active_devices()
+                self.assertTrue(
+                    any(d["meta"].get("ota_url") == "http://192.168.1.77" for d in devices)
+                )
 
                 ws.send_text(json.dumps({"type": "ping"}))
                 pong = json.loads(ws.receive_text())

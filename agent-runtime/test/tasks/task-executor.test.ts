@@ -685,3 +685,58 @@ describe("Scenario: diplomacy elevation confirmation loop (B1)", () => {
     await db.close();
   });
 });
+
+describe("Scenario: multi-endpoint session isolation (Phase 2)", () => {
+  it("scopes deviceContextBlock per interaction_id without leaking across endpoints", async () => {
+    const session = new SlowToolPiSession();
+    const { db, executor } = await makeHarness(session);
+
+    await executor.handleInboundEvent(
+      inboundEvent(
+        "voice.transcript.final",
+        { text: "设备端问天气", context: { prompt: "[环境]\n位置: 上海市" } },
+        "dev-1",
+      ),
+      "conn-shared",
+    );
+    await delay(200);
+
+    await executor.handleInboundEvent(
+      inboundEvent("voice.transcript.final", { text: "桌面端问问题" }, "pc-1"),
+      "conn-shared",
+    );
+    await delay(200);
+
+    expect(session.promptedTexts).toHaveLength(2);
+    expect(session.promptedTexts[0]).toContain("位置: 上海市");
+    expect(session.promptedTexts[1]).not.toContain("位置: 上海市");
+    expect(session.promptedTexts[1]).toBe("桌面端问问题");
+
+    await db.close();
+  });
+
+  it("ignores voice.speech.cancel from a different interaction_id while active task speaks", async () => {
+    const gated = new GatedPiSession();
+    const { db, executor, captured } = await makeHarness(gated);
+
+    await executor.handleInboundEvent(
+      inboundEvent("voice.transcript.final", { text: "说两句话" }, "dev-1"),
+      "conn-shared",
+    );
+    await gated.waitForFirstSentence();
+    await delay(60);
+
+    // Unrelated desktop endpoint cancels speech; dev-1's task must keep speaking.
+    await executor.handleInboundEvent(
+      inboundEvent("voice.speech.cancel", { reason: "barge_in" }, "pc-1"),
+      "conn-shared",
+    );
+    gated.finishAnswer();
+    await delay(150);
+
+    const spoken = speechTexts(captured).join(" ");
+    expect(spoken).toContain("第二句话不该被说出来");
+
+    await db.close();
+  });
+});

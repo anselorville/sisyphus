@@ -10,6 +10,7 @@ import time
 
 from fastapi import APIRouter, BackgroundTasks, FastAPI, WebSocket, WebSocketDisconnect
 from loguru import logger
+import msgspec
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.transports.websocket.fastapi import FastAPIWebsocketTransport
 from pipecat.workers.runner import WorkerRunner
@@ -24,6 +25,7 @@ from app.realtime.browser_wire import (
 )
 from app.realtime.device_wire import DeviceWebSocketSerializer, is_device_authorized
 from app.realtime.event_bridge import SidecarEventBridge
+from app.realtime.events import EventSequence
 from app.realtime.media_pipeline import (
     build_device_websocket_worker,
     build_pipeline_worker,
@@ -37,6 +39,7 @@ ICE_SERVERS = ["stun:stun.l.google.com:19302"]
 pcs_map: dict[str, SmallWebRTCConnection] = {}
 
 _app_ref: FastAPI | None = None
+_BRIDGE_SEQUENCE = EventSequence()
 
 
 def configure_realtime_router(app: FastAPI) -> None:
@@ -55,6 +58,8 @@ def _create_session_event_sink(
     bridge: SidecarEventBridge | None,
     send_client_message,
     context_provider=None,
+    *,
+    session_id: str | None = None,
 ):
     """Build an event_sink shared by WebRTC and device WebSocket pipelines."""
     last_final_text = ""
@@ -63,6 +68,8 @@ def _create_session_event_sink(
 
     async def event_sink(event) -> None:
         nonlocal last_final_text, last_final_at
+        if session_id and getattr(event, "interaction_id", None) is None:
+            event = msgspec.structs.replace(event, interaction_id=session_id)
         if event.type == "voice.transcript.final":
             text = event.payload.get("text", "")
             now = time.monotonic()
@@ -87,6 +94,17 @@ def _create_session_event_sink(
                         "timestamp": event.timestamp,
                     }
                 )
+            if bridge is None or not bridge.is_connected:
+                with contextlib.suppress(Exception):
+                    await send_client_message(
+                        {
+                            "type": "voice.error",
+                            "code": "sidecar_unavailable",
+                            "message": "智能体服务未连接，请稍后重试",
+                            "recoverable": True,
+                            "timestamp": event.timestamp,
+                        }
+                    )
         browser_message = browser_message_for_media_event(event)
         if browser_message is not None:
             with contextlib.suppress(Exception):
@@ -101,6 +119,9 @@ def _start_sidecar_forwarder(
     bridge: SidecarEventBridge | None,
     speech_queue: SpeechQueue | None,
     send_client_message,
+    *,
+    session_id: str | None = None,
+    endpoint_kind: str = "webrtc",
 ) -> asyncio.Task[None] | None:
     """Forward sidecar TTS directives and lifecycle events to one client session."""
     if not bridge or speech_queue is None:
@@ -109,7 +130,15 @@ def _start_sidecar_forwarder(
     async def _forward_sidecar_events() -> None:
         try:
             async for event in bridge.events():
+                event_session = getattr(event, "interaction_id", None)
+                belongs_to_session = (
+                    session_id is None
+                    or event_session is None
+                    or event_session == session_id
+                )
                 if event.type == "voice.speech.enqueue":
+                    if not belongs_to_session:
+                        continue
                     raw_text = event.payload.get("text")
                     if isinstance(raw_text, str) and raw_text:
                         text = raw_text
@@ -132,6 +161,10 @@ def _start_sidecar_forwarder(
                             )
                 wire = browser_message_for_sidecar_event(event)
                 if wire is not None:
+                    if endpoint_kind == "device" and not belongs_to_session:
+                        continue
+                    if endpoint_kind == "webrtc" and event_session and "session_id" not in wire:
+                        wire = {**wire, "session_id": event_session}
                     with contextlib.suppress(Exception):
                         await send_client_message(wire)
         except Exception as exc:
@@ -156,7 +189,7 @@ async def run_bot(
         webrtc_connection.send_app_message(message)
 
     HUB.open_session(conn_id, "webrtc")
-    event_sink = _create_session_event_sink(bridge, _send_webrtc_message)
+    event_sink = _create_session_event_sink(bridge, _send_webrtc_message, session_id=conn_id)
 
     speech_queue_holder: list[SpeechQueue] = []
     worker = build_pipeline_worker(
@@ -165,9 +198,16 @@ async def run_bot(
         agent_link=None,
         event_sink=event_sink,
         speech_queue_sink=speech_queue_holder,
+        sequence=_BRIDGE_SEQUENCE,
     )
     speech_queue = speech_queue_holder[0] if speech_queue_holder else None
-    forwarder_task = _start_sidecar_forwarder(bridge, speech_queue, _send_webrtc_message)
+    forwarder_task = _start_sidecar_forwarder(
+        bridge,
+        speech_queue,
+        _send_webrtc_message,
+        session_id=conn_id,
+        endpoint_kind="webrtc",
+    )
 
     @webrtc_connection.event_handler("closed")
     async def _on_closed(_connection: SmallWebRTCConnection) -> None:
@@ -218,6 +258,25 @@ async def device_ws(websocket: WebSocket) -> None:
         HUB.record(conn_id, "in", payload)
         msg_type = payload.get("type")
         if msg_type == "hello":
+            meta_updates: dict[str, object] = {}
+            for key in ("device_id", "board", "fw", "ssid", "ip", "protocol_version"):
+                val = payload.get(key)
+                if isinstance(val, str) and val.strip():
+                    meta_updates[key] = val.strip()
+            caps = payload.get("capabilities")
+            if isinstance(caps, dict):
+                meta_updates["capabilities"] = caps
+                dev_ip = meta_updates.get("ip")
+                if caps.get("ota_http") and isinstance(dev_ip, str) and dev_ip:
+                    ota_port = caps.get("ota_port", 80)
+                    meta_updates["ota_url"] = (
+                        f"http://{dev_ip}" if ota_port == 80 else f"http://{dev_ip}:{ota_port}"
+                    )
+            if payload.get("turn_mode") == "auto" and turn_mode == "manual":
+                logger.info(
+                    f"[conn:{conn_id}] device requested turn_mode=auto; keeping active pipeline turn_mode=manual"
+                )
+            HUB.update_session_meta(conn_id, meta_updates)
             try:
                 device_context_holder["value"] = await asyncio.to_thread(
                     build_device_context, payload
@@ -229,11 +288,14 @@ async def device_ws(websocket: WebSocket) -> None:
                 )
             except Exception as exc:
                 logger.warning(f"[conn:{conn_id}] device context unavailable: {exc}")
+            current_bridge = _current_bridge()
             await _send_ws_json(
                 {
                     "type": "welcome",
+                    "protocol_version": "1.1",
                     "session_id": conn_id,
                     "turn_mode": turn_mode,
+                    "sidecar_connected": bool(current_bridge is not None and current_bridge.is_connected),
                     "audio": {
                         "format": "pcm_s16le",
                         "sample_rate": 16000,
@@ -259,6 +321,7 @@ async def device_ws(websocket: WebSocket) -> None:
         bridge,
         _send_ws_json,
         context_provider=lambda: device_context_holder["value"],
+        session_id=conn_id,
     )
     worker = build_device_websocket_worker(
         websocket,
@@ -269,9 +332,16 @@ async def device_ws(websocket: WebSocket) -> None:
         speech_queue_sink=speech_queue_holder,
         transport_sink=transport_holder,
         turn_mode=turn_mode,
+        sequence=_BRIDGE_SEQUENCE,
     )
     speech_queue = speech_queue_holder[0] if speech_queue_holder else None
-    forwarder_task = _start_sidecar_forwarder(bridge, speech_queue, _send_ws_json)
+    forwarder_task = _start_sidecar_forwarder(
+        bridge,
+        speech_queue,
+        _send_ws_json,
+        session_id=conn_id,
+        endpoint_kind="device",
+    )
 
     async def _cleanup() -> None:
         HUB.close_session(conn_id)

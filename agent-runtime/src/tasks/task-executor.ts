@@ -135,12 +135,11 @@ export class TaskExecutor {
    */
   private speechSuppressed = false;
   /**
-   * The device's environment block (location, timezone, local time), sent by
-   * the Python backend with each final transcript. Prepended to the prompt so
-   * "how is the weather" is answered for the room the terminal sits in
-   * instead of asking which city.
+   * Per-session environment blocks (location, timezone, local time), sent by
+   * the Python backend with each final transcript. Keyed by `interaction_id`
+   * so an ESP32 terminal's environment never leaks into a desktop turn.
    */
-  private deviceContextBlock: string | undefined;
+  private readonly deviceContextByInteraction = new Map<string, string>();
   private readonly pendingQueue: QueuedTurn[] = [];
 
   constructor(options: TaskExecutorOptions) {
@@ -169,14 +168,20 @@ export class TaskExecutor {
   /** Inbound handler for RuntimeWebSocketServer's onInboundEvent seam. */
   handleInboundEvent = async (event: RealtimeEvent, connectionId: string): Promise<void> => {
     if (event.type === "voice.speech.cancel") {
-      this.activeFillerScheduler?.stop();
-      // The user cut the current answer off. Stopping playback in the media
-      // plane only silences what was already synthesized: this task keeps
-      // streaming the rest of its answer, and without this latch every
-      // remaining sentence would be spoken into the silence the user just
-      // asked for. The next final transcript is the next turn, and re-enables
-      // speech (see below).
-      this.speechSuppressed = true;
+      if (
+        !this.activeTask ||
+        !event.interaction_id ||
+        this.activeTask.interactionId === event.interaction_id
+      ) {
+        this.activeFillerScheduler?.stop();
+        // The user cut the current answer off. Stopping playback in the media
+        // plane only silences what was already synthesized: this task keeps
+        // streaming the rest of its answer, and without this latch every
+        // remaining sentence would be spoken into the silence the user just
+        // asked for. The next final transcript is the next turn, and re-enables
+        // speech (see below).
+        this.speechSuppressed = true;
+      }
       return;
     }
     if (event.type === "diplomacy.elevation.response") {
@@ -189,11 +194,12 @@ export class TaskExecutor {
     }
     if (event.type !== "voice.transcript.final") return;
     this.speechSuppressed = false;
+    const interactionId = event.interaction_id ?? connectionId;
     const deviceContext = event.payload["context"];
     if (deviceContext !== null && typeof deviceContext === "object") {
       const prompt = (deviceContext as Record<string, unknown>)["prompt"];
       if (typeof prompt === "string" && prompt.trim() !== "") {
-        this.deviceContextBlock = prompt.trim();
+        this.deviceContextByInteraction.set(interactionId, prompt.trim());
       }
     }
     const raw = event.payload["text"];
@@ -517,7 +523,7 @@ export class TaskExecutor {
         }
       });
 
-      const injectedText = await this.buildPromptWithMemories(text);
+      const injectedText = await this.buildPromptWithMemories(text, interactionId);
       trace.mark("prompt_sent");
       await this.sessionManager.prompt(roleId, taskId, injectedText);
       if (taskInfo.cancelled) return;
@@ -679,10 +685,11 @@ export class TaskExecutor {
     };
   }
 
-  private async buildPromptWithMemories(text: string): Promise<string> {
+  private async buildPromptWithMemories(text: string, interactionId: string): Promise<string> {
     const context: string[] = [];
-    if (this.deviceContextBlock) {
-      context.push(this.deviceContextBlock);
+    const deviceContextBlock = this.deviceContextByInteraction.get(interactionId);
+    if (deviceContextBlock) {
+      context.push(deviceContextBlock);
     }
     if (this.hub) {
       const topicContext = this.hub.buildTopicContext();
