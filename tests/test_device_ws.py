@@ -201,6 +201,109 @@ class DeviceWebSocketEndpointTests(unittest.TestCase):
                 pong = json.loads(ws.receive_text())
                 self.assertEqual(pong, {"type": "pong"})
 
+    def test_ws_device_serializes_concurrent_text_and_binary_sends(self) -> None:
+        from app.config import load_settings
+        from app.server import app
+
+        base = load_settings()
+        open_settings = SimpleNamespace(**{**base.__dict__, "device_token": ""})
+        client = TestClient(app)
+
+        class _FakeWorker:
+            async def cancel(self) -> None:
+                return None
+
+        with (
+            patch("app.api.realtime.load_settings", return_value=open_settings),
+            patch("app.api.realtime.build_device_websocket_worker") as mock_worker,
+            patch("app.api.realtime.WorkerRunner") as mock_runner_cls,
+        ):
+            ws_ref: dict = {}
+            captured: dict = {}
+            overlap_state = {"in_flight": 0, "max_concurrent": 0}
+
+            def _capture_with_ws(websocket, settings, serializer, **kwargs):
+                orig_wrapped_send = websocket.send
+
+                async def _probe_send(message: dict) -> None:
+                    # Wait for the lock around the original raw send is inside orig_wrapped_send;
+                    # to observe inner serialization, wrap raw_ws_send before? Instead we check
+                    # by patching Starlette WebSocket.send on the instance? No: websocket.send IS
+                    # _locked_ws_send, so we check that two concurrent send_text / send_bytes calls
+                    # running after wrapping never overlap inside the underlying raw send.
+                    await orig_wrapped_send(message)
+
+                ws_ref["ws"] = websocket
+                captured["serializer"] = serializer
+                return _FakeWorker()
+
+            class _ConcurrentSendRunner:
+                def __init__(self, handle_sigint=False):
+                    pass
+
+                async def add_workers(self, worker):
+                    pass
+
+                async def run(self):
+                    ws = ws_ref["ws"]
+                    # Extract closure cell raw_ws_send inside _locked_ws_send and instrument it
+                    # to assert mutual exclusion across await points.
+                    locked_send = ws.send
+                    raw_cell = None
+                    for cell in locked_send.__closure__ or ():
+                        if callable(cell.cell_contents) and not isinstance(cell.cell_contents, asyncio.Lock):
+                            raw_cell = cell.cell_contents
+                            break
+                    assert raw_cell is not None
+
+                    async def _SlowRawSend(msg: dict) -> None:
+                        overlap_state["in_flight"] += 1
+                        if overlap_state["in_flight"] > overlap_state["max_concurrent"]:
+                            overlap_state["max_concurrent"] = overlap_state["in_flight"]
+                        await asyncio.sleep(0.01)
+                        try:
+                            await raw_cell(msg)
+                        finally:
+                            overlap_state["in_flight"] -= 1
+
+                    # Rebind raw_ws_send inside _locked_ws_send to test the lock's mutual exclusion.
+                    for cell in locked_send.__closure__ or ():
+                        if callable(cell.cell_contents) and not isinstance(cell.cell_contents, asyncio.Lock):
+                            cell.cell_contents = _SlowRawSend
+                            break
+
+                    raw_hello = await ws.receive_text()
+                    # Fire binary TTS frames concurrently with ping/pong text frames
+                    await asyncio.gather(
+                        ws.send_bytes(b"\x01\x02" * 320),
+                        ws.send_bytes(b"\x03\x04" * 320),
+                        captured["serializer"].deserialize(raw_hello),
+                        ws.send_bytes(b"\x05\x06" * 320),
+                    )
+                    raw_ping = await ws.receive_text()
+                    await asyncio.gather(
+                        captured["serializer"].deserialize(raw_ping),
+                        ws.send_bytes(b"\x07\x08" * 320),
+                    )
+
+            mock_worker.side_effect = _capture_with_ws
+            mock_runner_cls.side_effect = _ConcurrentSendRunner
+
+            with client.websocket_connect("/ws/device") as ws:
+                ws.send_text(json.dumps({"type": "hello", "board": "esp32-s3-n16r8-kit"}))
+                ws.send_text(json.dumps({"type": "ping"}))
+                received_types: set[str] = set()
+                received_bin = 0
+                for _ in range(6):
+                    msg = ws.receive()
+                    if msg.get("text"):
+                        received_types.add(json.loads(msg["text"])["type"])
+                    elif msg.get("bytes"):
+                        received_bin += 1
+                self.assertEqual(received_types, {"welcome", "pong"})
+                self.assertEqual(received_bin, 4)
+                self.assertEqual(overlap_state["max_concurrent"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

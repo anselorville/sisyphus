@@ -244,11 +244,20 @@ async def device_ws(websocket: WebSocket) -> None:
     watch_close_code(websocket, conn_id)
 
     send_lock = asyncio.Lock()
+    raw_ws_send = websocket.send
+
+    async def _locked_ws_send(message: dict) -> None:
+        async with send_lock:
+            await raw_ws_send(message)
+
+    websocket.send = _locked_ws_send  # type: ignore[method-assign]
 
     async def _send_ws_json(message: dict) -> None:
         HUB.record(conn_id, "out", message)
-        async with send_lock:
+        try:
             await websocket.send_text(json_module.dumps(message, ensure_ascii=False))
+        except (WebSocketDisconnect, RuntimeError) as exc:
+            logger.debug(f"[conn:{conn_id}] skipping JSON send on closing WebSocket: {exc}")
 
     speech_queue_holder: list[SpeechQueue] = []
     transport_holder: list[FastAPIWebsocketTransport] = []
