@@ -739,4 +739,24 @@ describe("Scenario: multi-endpoint session isolation (Phase 2)", () => {
 
     await db.close();
   });
+
+  it("drops 1-char punctuation hallucinations like '好。' and '啊。' unless elevation is pending", async () => {
+    const echo = new EchoPiSession();
+    const { db, executor, captured } = await makeHarness(echo);
+
+    await executor.handleInboundEvent(
+      inboundEvent("voice.transcript.final", { text: "好。" }, "dev-1"),
+      "conn-dev",
+    );
+    await executor.handleInboundEvent(
+      inboundEvent("voice.transcript.final", { text: "啊。" }, "dev-1"),
+      "conn-dev",
+    );
+    await delay(80);
+
+    expect(eventsOfType(captured, "task.created")).toHaveLength(0);
+    expect(echo.promptedTexts).toHaveLength(0);
+
+    await db.close();
+  });
 });

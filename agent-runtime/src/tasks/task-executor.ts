@@ -204,12 +204,14 @@ export class TaskExecutor {
     }
     const raw = event.payload["text"];
     const text = typeof raw === "string" ? raw.trim() : "";
-    // Filler fragments ("那", "嗯", "啊") from VAD splits at mid-speech
-    // pauses are not real requests: answering them produces nonsense turns
-    // ("你的话好像没说完？"). Ignore very short utterances unless an
-    // elevation confirmation is pending (where "好" / "行" is a valid answer).
+    // Filler fragments ("那", "嗯", "啊", or ASR punctuation like "好。") from
+    // VAD splits at mid-speech pauses are not real requests: answering them
+    // produces nonsense turns. Strip whitespace/punctuation before checking length,
+    // while still allowing 1-character answers ("好。", "行") when an elevation
+    // confirmation is pending.
+    const spokenText = text.replace(/[\s\p{P}\p{S}]/gu, "");
     const hasPendingElevation = (this.capabilityGateway?.pendingElevations.length ?? 0) > 0;
-    if (!text || (text.length < 2 && !hasPendingElevation)) return;
+    if (!spokenText || (spokenText.length < 2 && !hasPendingElevation)) return;
     console.log(`[task-executor] inbound transcript "${text.slice(0, 60)}" (event ${event.event_id})`);
     await this.onVoiceTranscript(text, event.interaction_id ?? connectionId, event.event_id, new TurnTrace({ transcriptAt: event.timestamp }));
   };
