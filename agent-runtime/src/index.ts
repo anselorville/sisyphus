@@ -91,16 +91,6 @@ import { ReflexRouter } from "./routing/reflex-router.js";
 import { TrafficCommander } from "./voice/traffic-commander.js";
 import { AckGenerator } from "./voice/ack-generator.js";
 import { VoiceHerald } from "./voice/voice-herald.js";
-import { ApiBudgetLedger } from "./economy/api-budget.js";
-import { ProviderRouter } from "./economy/provider-router.js";
-import { PopulationRegistry } from "./ecology/population.js";
-import { Queen } from "./ecology/queen.js";
-import { GeneBank } from "./ecology/gene-bank.js";
-import { RoleIncubator } from "./ecology/role-incubator.js";
-import { PheromoneMap } from "./ecology/pheromone-map.js";
-import { RoleExperienceTracker } from "./ecology/role-experience.js";
-import { RpcChamber } from "./isolation/rpc-chamber.js";
-import { Inspector } from "./inspection/inspector.js";
 import { MemoryCurator } from "./memory/memory-curator.js";
 import { Scribe } from "./scribe/scribe.js";
 import { TranscriptBoard } from "./scribe/transcript-board.js";
@@ -158,22 +148,13 @@ export interface AgentRuntime {
   readonly reflexRouter: ReflexRouter;
   readonly trafficCommander: TrafficCommander;
   readonly voiceHerald: VoiceHerald;
-  readonly apiBudget: ApiBudgetLedger;
-  readonly providerRouter: ProviderRouter;
-  readonly population: PopulationRegistry;
-  readonly queen: Queen;
-  readonly geneBank: GeneBank;
-  readonly roleIncubator: RoleIncubator;
-  readonly pheromoneMap: PheromoneMap;
-  readonly rpcChamber: RpcChamber;
-  readonly inspector: Inspector;
   readonly memoryCurator: MemoryCurator;
   /** Tasks reloaded from SQLite during startup (empty unless autoRecoverPending, default true, found something to recover). */
   readonly recoveredTasks: readonly TaskRecord[];
   /**
    * Ordered shutdown: (1) stop accepting new inbound work, (2) close the
-   * WebSocket server, (3) close the SessionManager and RpcChamber, (4) close
-   * the DB Worker last. Idempotent.
+   * WebSocket server, (3) close the SessionManager, (4) close the DB Worker
+   * last. Idempotent.
    */
   close(): Promise<void>;
 }
@@ -352,26 +333,15 @@ export async function createAgentRuntime(options: CreateAgentRuntimeOptions = {}
     rollbacks.push(() => sessionManager.close());
 
     // 7. TaskNest -- now routeInboundEvent can be given its real target.
-    // GeneBank and RoleExperienceTracker are hoisted ahead of their step-10
-    // Ecology siblings (both are dependency-free to construct, like GeneBank
-    // already was) specifically so TaskNest's onTerminalTransition hook can
-    // close the "task ends -> assimilate" gap named in README.md's roadmap
-    // item 3 -- see ./tasks/task-assimilation.ts.
-    const geneBank = new GeneBank();
-    // Hoisted for the same reason as geneBank: assimilation reinforces/penalizes
-    // the per-(task feature, role, device, network) path when a task ends.
-    const pheromoneMap = new PheromoneMap();
-    const roleExperienceTracker = new RoleExperienceTracker();
+    // Swarm-ecology hooks (GeneBank/PheromoneMap/RoleExperienceTracker) live
+    // in archives/swarm-ecology/ and can be re-attached via onOutcome.
     const memoryCurator = new MemoryCurator();
     const taskNest = new TaskNest({
       db,
       now: options.now,
       onTerminalTransition: createTaskAssimilationHook({
         db,
-        geneBank,
-        experienceTracker: roleExperienceTracker,
         memoryCurator,
-        pheromone: { map: pheromoneMap, context: { deviceId: runtimeConfig.deviceId, networkId: runtimeConfig.networkId } },
       }),
     });
     // routeInboundEvent is assigned after the routing/voice layer is built
@@ -469,30 +439,6 @@ export async function createAgentRuntime(options: CreateAgentRuntimeOptions = {}
       scribe.stop();
     });
 
-    // 9. Economy.
-    const apiBudget = new ApiBudgetLedger({
-      dailyLimitUsd: runtimeConfig.apiBudgetDailyLimitUsd,
-      voiceReserveUsd: runtimeConfig.apiBudgetVoiceReserveUsd,
-    });
-    const providerRouter = new ProviderRouter();
-
-    // 10. Ecology. geneBank was already constructed at step 6 (see its own
-    // comment there).
-    const population = new PopulationRegistry();
-    const queen = new Queen();
-    const roleIncubator = new RoleIncubator();
-
-    // 11. RpcChamber -- constructing it never spawns a process; only
-    // spawn() does, and nothing at startup calls it. capacity is driven by
-    // PopulationRegistry.isolationCap (the single source of truth for the
-    // isolation ceiling) rather than RpcChamber's own default, so the two
-    // can never drift apart -- see README.md's roadmap item on unifying
-    // them.
-    const rpcChamber = new RpcChamber({ capacity: population.isolationCap });
-    rollbacks.push(() => rpcChamber.close());
-
-    const inspector = new Inspector();
-
     // Recovery: reload whatever SQLite still holds durable from a prior
     // crash/restart before this instance ever accepts a connection.
     const recoveredTasks = options.autoRecoverPending === false ? [] : await taskNest.recoverPending();
@@ -519,9 +465,8 @@ export async function createAgentRuntime(options: CreateAgentRuntimeOptions = {}
       // queued outbound delivery.
       await server.close();
 
-      // 3. Close the SessionManager and RpcChamber: dispose every resident
-      // Pi Session and terminate any isolated-role child process.
-      await Promise.all([sessionManager.close(), rpcChamber.close()]);
+      // 3. Close the SessionManager: dispose every resident Pi Session.
+      await sessionManager.close();
 
       // 4. Close the DB Worker last -- everything above may still need to
       // read or write through `db` while it unwinds.
@@ -542,15 +487,6 @@ export async function createAgentRuntime(options: CreateAgentRuntimeOptions = {}
       reflexRouter,
       trafficCommander,
       voiceHerald,
-      apiBudget,
-      providerRouter,
-      population,
-      queen,
-      geneBank,
-      roleIncubator,
-      pheromoneMap,
-      rpcChamber,
-      inspector,
       memoryCurator,
       recoveredTasks,
       close,

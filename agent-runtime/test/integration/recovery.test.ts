@@ -197,7 +197,7 @@ describe("crash recovery", () => {
     // "Crash": tear down the DB Worker directly, WITHOUT going through
     // runtimeA.close()'s graceful, ordered shutdown (no
     // acceptingInboundWork flip, no stopping metrics first, no
-    // sessionManager/rpcChamber close before the db) -- simulating a hard
+    // sessionManager close before the db) -- simulating a hard
     // process kill that never ran any shutdown hook at all. The remaining
     // pieces are only closed here because this test, unlike a real crash,
     // shares one OS process across every test in this file and must not
@@ -206,7 +206,6 @@ describe("crash recovery", () => {
     await runtimeA.db.close();
     await runtimeA.server.close();
     await runtimeA.sessionManager.close();
-    await runtimeA.rpcChamber.close();
 
     // Restart: a brand-new runtime instance against the SAME db path.
     // recoverPending() runs automatically during createAgentRuntime()'s
@@ -238,7 +237,6 @@ describe("crash recovery", () => {
     await runtimeA.db.close();
     await runtimeA.server.close();
     await runtimeA.sessionManager.close();
-    await runtimeA.rpcChamber.close();
 
     const runtimeB = await startRuntime({ dbPath });
 

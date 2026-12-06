@@ -3,7 +3,7 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { JsonlDecoder } from "../../src/isolation/jsonl-decoder.js";
+import { JsonlDecoder } from "../../src/protocol/jsonl-decoder.js";
 
 // U+2028 LINE SEPARATOR, built via a TS escape rather than embedded as a raw
 // multi-byte character in this file's own source text (keeps the file
@@ -106,7 +106,7 @@ describe("JsonlDecoder -- fuller coverage", () => {
     // Matches an actual import/require of the module by its quoted
     // specifier -- not the word "readline" anywhere, since this file's own
     // comments legitimately explain *why* readline is avoided.
-    const source = readFileSync(path.join(import.meta.dirname, "../../src/isolation/jsonl-decoder.ts"), "utf8");
+    const source = readFileSync(path.join(import.meta.dirname, "../../src/protocol/jsonl-decoder.ts"), "utf8");
     expect(source).not.toMatch(/from\s+["'](?:node:)?readline["']/);
     expect(source).not.toMatch(/require\(\s*["'](?:node:)?readline["']\s*\)/);
   });

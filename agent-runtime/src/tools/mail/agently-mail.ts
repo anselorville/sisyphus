@@ -35,7 +35,7 @@
  * request/response contract (spawn, collect all stdout, resolve once on
  * `close`) every other method uses -- so watch() gets its own spawner seam
  * (AgentlyCliWatchSpawner) and its own long-lived child process, framed with
- * the same JsonlDecoder (../../isolation/jsonl-decoder.js) RpcChamber uses
+ * the same JsonlDecoder (../../protocol/jsonl-decoder.js) RpcChamber used
  * for `pi --mode rpc`'s NDJSON stdout.
  */
 
@@ -43,8 +43,8 @@ import { spawn } from "node:child_process";
 
 import { ElevationRequiredError } from "../capability-gateway.js";
 import type { ActionEnvelope } from "../diplomacy-officer.js";
-import type { JsonlRecord } from "../../isolation/jsonl-decoder.js";
-import { JsonlDecoder } from "../../isolation/jsonl-decoder.js";
+import type { JsonlRecord } from "../../protocol/jsonl-decoder.js";
+import { JsonlDecoder } from "../../protocol/jsonl-decoder.js";
 import type { NormalizedMailData, RawMailMessage } from "./mail-policy.js";
 import { normalizeMailData } from "./mail-policy.js";
 
