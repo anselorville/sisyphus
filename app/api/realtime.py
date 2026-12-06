@@ -1,0 +1,326 @@
+"""WebRTC signaling (/api/offer) and hardware WebSocket (/ws/device) routes."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json as json_module
+import secrets
+import time
+
+from fastapi import APIRouter, BackgroundTasks, FastAPI, WebSocket, WebSocketDisconnect
+from loguru import logger
+from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
+from pipecat.transports.websocket.fastapi import FastAPIWebsocketTransport
+from pipecat.workers.runner import WorkerRunner
+
+from app.config import load_settings
+from app.debug_hub import HUB, watch_close_code
+from app.device_context import DeviceContext, build_device_context
+from app.realtime.browser_wire import (
+    BROWSER_ONLY_EVENT_TYPES,
+    browser_message_for_media_event,
+    browser_message_for_sidecar_event,
+)
+from app.realtime.device_wire import DeviceWebSocketSerializer, is_device_authorized
+from app.realtime.event_bridge import SidecarEventBridge
+from app.realtime.media_pipeline import (
+    build_device_websocket_worker,
+    build_pipeline_worker,
+)
+from app.realtime.queueing import priority_for_event
+from app.realtime.speech_queue import SpeechQueue, speech_request_from_directive
+
+router = APIRouter()
+
+ICE_SERVERS = ["stun:stun.l.google.com:19302"]
+pcs_map: dict[str, SmallWebRTCConnection] = {}
+
+_app_ref: FastAPI | None = None
+
+
+def configure_realtime_router(app: FastAPI) -> None:
+    """Bind the FastAPI app instance so realtime handlers read app.state.event_bridge."""
+    global _app_ref
+    _app_ref = app
+
+
+def _current_bridge() -> SidecarEventBridge | None:
+    if _app_ref is None:
+        return None
+    return getattr(_app_ref.state, "event_bridge", None)
+
+
+def _create_session_event_sink(
+    bridge: SidecarEventBridge | None,
+    send_client_message,
+    context_provider=None,
+):
+    """Build an event_sink shared by WebRTC and device WebSocket pipelines."""
+    last_final_text = ""
+    last_final_at = 0.0
+    dedup_window_s = 3.0
+
+    async def event_sink(event) -> None:
+        nonlocal last_final_text, last_final_at
+        if event.type == "voice.transcript.final":
+            text = event.payload.get("text", "")
+            now = time.monotonic()
+            if text and text == last_final_text and (now - last_final_at) < dedup_window_s:
+                logger.info(f"[dedup] dropped duplicate transcript: {text}")
+                return
+            last_final_text = text
+            last_final_at = now
+            logger.info(f"[subtitles] USER -> agent: {text}")
+            if context_provider is not None:
+                with contextlib.suppress(Exception):
+                    device_context = context_provider()
+                    if device_context is not None:
+                        event.payload["context"] = {
+                            "prompt": device_context.prompt_block()
+                        }
+            with contextlib.suppress(Exception):
+                await send_client_message(
+                    {
+                        "type": "user.transcript",
+                        "text": text,
+                        "timestamp": event.timestamp,
+                    }
+                )
+        browser_message = browser_message_for_media_event(event)
+        if browser_message is not None:
+            with contextlib.suppress(Exception):
+                await send_client_message(browser_message)
+        if bridge is not None and event.type not in BROWSER_ONLY_EVENT_TYPES:
+            await bridge.send(event, priority_for_event(event))
+
+    return event_sink
+
+
+def _start_sidecar_forwarder(
+    bridge: SidecarEventBridge | None,
+    speech_queue: SpeechQueue | None,
+    send_client_message,
+) -> asyncio.Task[None] | None:
+    """Forward sidecar TTS directives and lifecycle events to one client session."""
+    if not bridge or speech_queue is None:
+        return None
+
+    async def _forward_sidecar_events() -> None:
+        try:
+            async for event in bridge.events():
+                if event.type == "voice.speech.enqueue":
+                    raw_text = event.payload.get("text")
+                    if isinstance(raw_text, str) and raw_text:
+                        text = raw_text
+                        logger.info(f"[subtitles] AGENT -> TTS: {text[:100]}")
+                        raw_task_id = event.task_id or event.payload.get("task_id")
+                        task_id = raw_task_id if isinstance(raw_task_id, str) else "unknown"
+                        raw_kind = event.payload.get("kind")
+                        directive_kind = raw_kind if isinstance(raw_kind, str) else None
+                        await speech_queue.enqueue(
+                            speech_request_from_directive(text, task_id, directive_kind),
+                        )
+                        with contextlib.suppress(Exception):
+                            await send_client_message(
+                                {
+                                    "type": "agent.transcript",
+                                    "text": text,
+                                    "task_id": event.task_id,
+                                    "timestamp": event.timestamp,
+                                }
+                            )
+                wire = browser_message_for_sidecar_event(event)
+                if wire is not None:
+                    with contextlib.suppress(Exception):
+                        await send_client_message(wire)
+        except Exception as exc:
+            logger.warning(f"Sidecar event forwarder stopped: {exc}")
+
+    return asyncio.create_task(_forward_sidecar_events())
+
+
+async def run_bot(
+    webrtc_connection: SmallWebRTCConnection,
+) -> None:
+    """Build and run the media plane for one WebRTC connection."""
+    settings = load_settings()
+    conn_id = getattr(webrtc_connection, "pc_id", "unknown")
+    logger.info(f"[conn:{conn_id}] Starting voice-agent media pipeline")
+
+    bridge = _current_bridge()
+    logger.info(f"Event bridge: {bridge}, connected: {bridge.is_connected if bridge else 'N/A'}")
+
+    async def _send_webrtc_message(message: dict) -> None:
+        HUB.record(conn_id, "out", message)
+        webrtc_connection.send_app_message(message)
+
+    HUB.open_session(conn_id, "webrtc")
+    event_sink = _create_session_event_sink(bridge, _send_webrtc_message)
+
+    speech_queue_holder: list[SpeechQueue] = []
+    worker = build_pipeline_worker(
+        webrtc_connection,
+        settings,
+        agent_link=None,
+        event_sink=event_sink,
+        speech_queue_sink=speech_queue_holder,
+    )
+    speech_queue = speech_queue_holder[0] if speech_queue_holder else None
+    forwarder_task = _start_sidecar_forwarder(bridge, speech_queue, _send_webrtc_message)
+
+    @webrtc_connection.event_handler("closed")
+    async def _on_closed(_connection: SmallWebRTCConnection) -> None:
+        logger.info(f"[conn:{conn_id}] Connection closed, cancelling pipeline worker")
+        HUB.close_session(conn_id)
+        if forwarder_task is not None:
+            forwarder_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await forwarder_task
+        await worker.cancel()
+
+    runner = WorkerRunner(handle_sigint=False)
+    await runner.add_workers(worker)
+    await runner.run()
+
+
+@router.websocket("/ws/device")
+async def device_ws(websocket: WebSocket) -> None:
+    """Hardware voice terminal WebSocket endpoint (16 kHz PCM16 + JSON control/events)."""
+    settings = load_settings()
+    peer = getattr(websocket.client, "host", "?")
+    if not is_device_authorized(websocket, settings.device_token):
+        HUB.device_handshake(peer, accepted=False, reason="bad or missing device token")
+        await websocket.close(code=1008)
+        return
+
+    HUB.device_handshake(peer, accepted=True)
+    await websocket.accept()
+    conn_id = f"dev-{secrets.token_hex(4)}"
+    requested_mode = websocket.query_params.get("turn_mode", "manual").strip().lower()
+    turn_mode = requested_mode if requested_mode in ("manual", "auto") else "manual"
+    logger.info(f"[conn:{conn_id}] Hardware device connected (turn_mode={turn_mode})")
+    HUB.open_session(conn_id, "device", {"turn_mode": turn_mode, "peer": peer})
+    watch_close_code(websocket, conn_id)
+
+    send_lock = asyncio.Lock()
+
+    async def _send_ws_json(message: dict) -> None:
+        HUB.record(conn_id, "out", message)
+        async with send_lock:
+            await websocket.send_text(json_module.dumps(message, ensure_ascii=False))
+
+    speech_queue_holder: list[SpeechQueue] = []
+    transport_holder: list[FastAPIWebsocketTransport] = []
+    device_context_holder: dict[str, DeviceContext | None] = {"value": None}
+
+    async def _on_control_message(payload: dict) -> None:
+        HUB.record(conn_id, "in", payload)
+        msg_type = payload.get("type")
+        if msg_type == "hello":
+            try:
+                device_context_holder["value"] = await asyncio.to_thread(
+                    build_device_context, payload
+                )
+                ctx = device_context_holder["value"]
+                logger.info(
+                    f"[conn:{conn_id}] device context: city={ctx.city or 'unknown'} "
+                    f"tz={ctx.timezone or 'local'} ssid={ctx.ssid or 'unknown'}"
+                )
+            except Exception as exc:
+                logger.warning(f"[conn:{conn_id}] device context unavailable: {exc}")
+            await _send_ws_json(
+                {
+                    "type": "welcome",
+                    "session_id": conn_id,
+                    "turn_mode": turn_mode,
+                    "audio": {
+                        "format": "pcm_s16le",
+                        "sample_rate": 16000,
+                        "channels": 1,
+                        "frame_ms": 20,
+                    },
+                }
+            )
+        elif msg_type == "ping":
+            await _send_ws_json({"type": "pong"})
+        elif msg_type == "interrupt":
+            if speech_queue_holder:
+                await speech_queue_holder[0].cancel_current("user_interrupt")
+
+    serializer = DeviceWebSocketSerializer(
+        sample_rate=16000,
+        num_channels=1,
+        on_control_message=_on_control_message,
+        on_audio=lambda direction, nbytes: HUB.audio(conn_id, direction, nbytes),
+    )
+    bridge = _current_bridge()
+    event_sink = _create_session_event_sink(
+        bridge,
+        _send_ws_json,
+        context_provider=lambda: device_context_holder["value"],
+    )
+    worker = build_device_websocket_worker(
+        websocket,
+        settings,
+        serializer,
+        agent_link=None,
+        event_sink=event_sink,
+        speech_queue_sink=speech_queue_holder,
+        transport_sink=transport_holder,
+        turn_mode=turn_mode,
+    )
+    speech_queue = speech_queue_holder[0] if speech_queue_holder else None
+    forwarder_task = _start_sidecar_forwarder(bridge, speech_queue, _send_ws_json)
+
+    async def _cleanup() -> None:
+        HUB.close_session(conn_id)
+        if forwarder_task is not None:
+            forwarder_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await forwarder_task
+        await worker.cancel()
+
+    if transport_holder:
+        @transport_holder[0].event_handler("on_client_disconnected")
+        async def _on_device_disconnected(_transport, _ws) -> None:
+            logger.info(f"[conn:{conn_id}] Hardware device disconnected")
+            await _cleanup()
+
+    runner = WorkerRunner(handle_sigint=False)
+    await runner.add_workers(worker)
+    try:
+        await runner.run()
+    except WebSocketDisconnect:
+        logger.info(f"[conn:{conn_id}] Hardware WebSocket disconnected")
+    finally:
+        await _cleanup()
+
+
+@router.post("/api/offer")
+async def offer(request: dict, background_tasks: BackgroundTasks):
+    """WebRTC signaling endpoint: accepts an SDP offer, returns an SDP answer."""
+    pc_id = request.get("pc_id")
+
+    if pc_id and pc_id in pcs_map:
+        connection = pcs_map[pc_id]
+        logger.info(f"Renegotiating existing connection: {pc_id}")
+        await connection.renegotiate(
+            sdp=request["sdp"],
+            type=request["type"],
+            restart_pc=request.get("restart_pc", False),
+        )
+    else:
+        connection = SmallWebRTCConnection(ICE_SERVERS)
+        await connection.initialize(sdp=request["sdp"], type=request["type"])
+
+        @connection.event_handler("closed")
+        async def _on_closed(conn: SmallWebRTCConnection) -> None:
+            logger.info(f"Discarding peer connection: {conn.pc_id}")
+            pcs_map.pop(conn.pc_id, None)
+
+        background_tasks.add_task(run_bot, connection)
+
+    answer = connection.get_answer()
+    pcs_map[answer["pc_id"]] = connection
+    return answer

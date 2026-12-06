@@ -99,7 +99,7 @@ class DeviceWebSocketEndpointTests(unittest.TestCase):
         base = load_settings()
         authed = SimpleNamespace(**{**base.__dict__, "device_token": "topsecret"})
         client = TestClient(app)
-        with patch("app.server.load_settings", return_value=authed):
+        with patch("app.api.realtime.load_settings", return_value=authed):
             with self.assertRaises(WebSocketDisconnect):
                 with client.websocket_connect("/ws/device?token=nope"):
                     pass
@@ -137,9 +137,9 @@ class DeviceWebSocketEndpointTests(unittest.TestCase):
             await serializer.deserialize(json.dumps({"type": "ping"}))
 
         with (
-            patch("app.server.load_settings", return_value=open_settings),
-            patch("app.server.build_device_websocket_worker") as mock_worker,
-            patch("app.server.WorkerRunner") as mock_runner_cls,
+            patch("app.api.realtime.load_settings", return_value=open_settings),
+            patch("app.api.realtime.build_device_websocket_worker") as mock_worker,
+            patch("app.api.realtime.WorkerRunner") as mock_runner_cls,
         ):
             captured = {}
 
