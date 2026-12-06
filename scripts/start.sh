@@ -63,6 +63,25 @@ SIDECAR_ENTRY="$REPO_ROOT/agent-runtime/dist/index.js"
 GATEWAY_DIR="$REPO_ROOT/model-gateway"
 GATEWAY_BIN="$GATEWAY_DIR/target/release/sisyphus-model-gateway"
 
+spawn_detached() {
+  local log_file="$1"
+  shift
+  python3 - "$log_file" "$@" <<'PY'
+import subprocess, sys
+log_path = sys.argv[1]
+cmd = sys.argv[2:]
+with open(log_path, "wb") as log_fp:
+    subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=log_fp,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        close_fds=True,
+    )
+PY
+}
+
 echo "==> Stopping any existing services..."
 # Consumers first, then what they call. Each stop only touches this checkout's
 # listeners (and stray copies of them); anything else is reported and left alone.
@@ -141,7 +160,7 @@ if [[ "$NODE_OK" -eq 1 && -f "$SIDECAR_ENTRY" ]]; then
     set -a
     [[ -f "$REPO_ROOT/.env" ]] && source "$REPO_ROOT/.env"
     set +a
-    AGENT_RUNTIME_PORT="$SIDECAR_PORT" nohup node "$SIDECAR_ENTRY" >"$SIDECAR_LOG" 2>&1 </dev/null &
+    AGENT_RUNTIME_PORT="$SIDECAR_PORT" spawn_detached "$SIDECAR_LOG" node "$SIDECAR_ENTRY"
   ) >/dev/null 2>&1 </dev/null
 fi
 
@@ -176,7 +195,7 @@ if [[ -d "$GATEWAY_DIR" ]] && command -v cargo &>/dev/null; then
       set -a
       [[ -f "$REPO_ROOT/.env" ]] && source "$REPO_ROOT/.env"
       set +a
-      MODEL_GATEWAY_PORT="$GATEWAY_PORT" nohup "$GATEWAY_BIN" >"$GATEWAY_LOG" 2>&1 </dev/null &
+      MODEL_GATEWAY_PORT="$GATEWAY_PORT" spawn_detached "$GATEWAY_LOG" "$GATEWAY_BIN"
     ) >/dev/null 2>&1 </dev/null
     wait_port_listening "$GATEWAY_PORT" && GATEWAY_OK=1 || true
     if [[ "$GATEWAY_OK" -ne 1 ]]; then
@@ -191,10 +210,10 @@ echo "==> Starting backend (uv run python -m app.server) on port ${BACKEND_PORT}
 # nohup'd children) from this script's stdio -- without them, a caller that
 # pipes our output (e.g. `scripts/start.sh | tee`) hangs at EOF because the
 # lingering subshell still holds the pipe's write end.
-(cd "$REPO_ROOT" && nohup uv run python -m app.server >"$BACKEND_LOG" 2>&1 </dev/null &) >/dev/null 2>&1 </dev/null
+(cd "$REPO_ROOT" && spawn_detached "$BACKEND_LOG" uv run python -m app.server)
 
 echo "==> Starting frontend (npm --prefix client run dev) on port ${FRONTEND_PORT}..."
-(cd "$REPO_ROOT" && nohup npm --prefix client run dev >"$FRONTEND_LOG" 2>&1 </dev/null &) >/dev/null 2>&1 </dev/null
+(cd "$REPO_ROOT" && spawn_detached "$FRONTEND_LOG" npm --prefix client run dev)
 
 BACKEND_OK=0
 FRONTEND_OK=0
