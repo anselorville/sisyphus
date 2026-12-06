@@ -119,49 +119,6 @@ class HttpRestTransport:
             yield ErrorFrame(error=f"HttpRestTransport STT failed: {exc}")
 
 
-class EdgeTtsTransport(HttpRestTransport):
-    """Edge TTS variant: POST text, receive MP3 stream, decode to PCM frames.
-
-    Replaces the bespoke ``ToneAwareEdgeTTSService``'s inline HTTP+decode
-    logic with a transport adapter that yields ``TTSAudioRawFrame`` chunks
-    directly.  Voice selection (per-language) is still the caller's
-    responsibility -- the manifest defines the endpoint, this adapter only
-    handles the MP3→PCM decode.
-    """
-
-    async def run_tts(self, text: str, voice: str) -> AsyncGenerator[Frame, None]:
-        if not self._client:
-            yield ErrorFrame(error="EdgeTtsTransport not started")
-            return
-
-        try:
-            # Edge TTS communicates via the `edge-tts` Python package, not
-            # raw HTTP -- delegate to a lightweight wrapper that yields
-            # decoded PCM chunks.
-            import edge_tts
-
-            communicate = edge_tts.Communicate(text, voice)
-            mp3_chunks: list[bytes] = []
-            async for chunk in communicate.stream():
-                if chunk["type"] == "audio":
-                    mp3_chunks.append(chunk["data"])
-
-            if not mp3_chunks:
-                logger.warning(f"EdgeTtsTransport: no audio for [{text!r}]")
-                return
-
-            pcm_bytes = _decode_mp3_to_pcm(b"".join(mp3_chunks))
-            chunk_size = 24000 // 10 * 2  # ~100ms at 24kHz mono s16le
-            for i in range(0, len(pcm_bytes), chunk_size):
-                yield TTSAudioRawFrame(
-                    audio=pcm_bytes[i : i + chunk_size],
-                    sample_rate=24000,
-                    num_channels=1,
-                )
-        except Exception as exc:
-            yield ErrorFrame(error=f"EdgeTtsTransport TTS failed: {exc}")
-
-
 # ── helpers ──────────────────────────────────────────────────────────
 
 def _interpolate_template(template: dict, **kwargs: Any) -> dict:

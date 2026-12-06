@@ -150,7 +150,7 @@ def test_configured_pools_include_mimo_when_api_key_set() -> None:
                         "speech": {
                             "provider": "mimo",
                             "model": "mimo-v2.5-tts",
-                            "priority": ["mimo", "minimax", "cartesia", "edge_tts"],
+                            "priority": ["mimo", "minimax", "cartesia"],
                         },
                         "transcription": {
                             "provider": "zhipu",
@@ -176,13 +176,12 @@ def test_configured_pools_include_mimo_when_api_key_set() -> None:
                 openrouter_asr_models=[],
                 voxcpm2_cuda_base_url="",
             )
-            assert tts_priority_order(settings) == ["mimo", "minimax", "edge_tts"]
+            assert tts_priority_order(settings) == ["mimo", "minimax"]
             assert stt_priority_order(settings) == ["zhipu", "minimax", "assemblyai", "mimo"]
             payload = effective_providers_payload(settings)
             assert payload["cloud"]["speech"]["configured_pool"] == [
                 "mimo",
                 "minimax",
-                "edge_tts",
             ]
             assert payload["routing"]["profile"] == "zh-en-mixed"
             tts = build_tts(settings)

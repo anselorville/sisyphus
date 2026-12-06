@@ -45,7 +45,6 @@ TTS_KEYS = {
     "mimo": ("Xiaomi MiMo TTS", "MIMO_API_KEY"),
     "cartesia": ("Cartesia TTS", "CARTESIA_API_KEY"),
     "openrouter": ("OpenRouter TTS", "OPENROUTER_API_KEY"),
-    "edge_tts": ("Edge TTS", None),
     "VoxCPM2-CUDA": ("VoxCPM2-CUDA TTS", "VOXCPM2_CUDA_BASE_URL"),
 }
 LLM_KEYS = {

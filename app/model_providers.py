@@ -81,7 +81,7 @@ AVAILABLE_LOCAL_ENGINES: tuple[str, ...] = ("omlx",)
 # module implements), never a real dispatch target today.
 CAPABILITY_PROVIDERS: dict[ModelCapability, tuple[str, ...]] = {
     "text": ("deepseek", "anthropic", "openrouter"),
-    "speech": ("minimax", "mimo", "edge_tts", "cartesia", "openrouter", VOXCPM2_CUDA_PROVIDER),
+    "speech": ("minimax", "mimo", "cartesia", "openrouter", VOXCPM2_CUDA_PROVIDER),
     "transcription": ("zhipu", "minimax", "mimo", "assemblyai", "deepgram", "openrouter"),
     "omni": (),
 }
@@ -507,8 +507,6 @@ def available_models(settings: Settings, capability: ModelCapability, provider: 
         # app/mimo_tts_services.py's docstring for the per-variant
         # voice/streaming differences).
         return list(MIMO_TTS_MODELS)
-    if provider == "edge_tts" and capability == "speech":
-        return ["auto"]
     if provider == "cartesia" and capability == "speech":
         return [CARTESIA_DEFAULT_MODEL]
     if provider == VOXCPM2_CUDA_PROVIDER and capability == "speech":

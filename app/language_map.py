@@ -15,8 +15,7 @@ Design constraints
 ------------------
 - **Single source of truth**.  A model's supported-language list, per-language
   param format, and voice catalog live in ONE place and are imported by every
-  caller that needs them (pipeline builders, Model Lab schema injection,
-  edge-tts voice selection, …).
+  caller that needs them (pipeline builders, Model Lab schema injection, …).
 - **Read-only after import**.  All top-level dicts are module-level constants.
   Nothing mutates them at runtime -- this is a static catalogue, not a runtime
   registry.
@@ -167,76 +166,6 @@ CARTESIA_LANGUAGES: dict[str, TtsLanguage] = {
 }
 
 # -- Edge TTS (Microsoft) ---------------------------------------------------
-# Voice list from Microsoft's public neural-voice catalog.  Every language
-# gets at least one verified voice.
-
-EDGE_TTS_LANGUAGES: dict[str, TtsLanguage] = {
-    "zh": TtsLanguage(
-        iso="zh",
-        param_value="zh-CN-XiaoxiaoNeural",
-        voices=(
-            TtsVoice(id="zh-CN-XiaoxiaoNeural", label="Xiaoxiao (Female)", gender="female"),
-            TtsVoice(id="zh-CN-YunxiNeural", label="Yunxi (Male)", gender="male"),
-        ),
-    ),
-    "en": TtsLanguage(
-        iso="en",
-        param_value="en-US-AriaNeural",
-        voices=(
-            TtsVoice(id="en-US-AriaNeural", label="Aria (Female)", gender="female"),
-            TtsVoice(id="en-US-GuyNeural", label="Guy (Male)", gender="male"),
-        ),
-    ),
-    "fr": TtsLanguage(
-        iso="fr",
-        param_value="fr-FR-DeniseNeural",
-        voices=(
-            TtsVoice(id="fr-FR-DeniseNeural", label="Denise (Female)", gender="female"),
-            TtsVoice(id="fr-FR-HenriNeural", label="Henri (Male)", gender="male"),
-        ),
-    ),
-    "de": TtsLanguage(
-        iso="de",
-        param_value="de-DE-KatjaNeural",
-        voices=(
-            TtsVoice(id="de-DE-KatjaNeural", label="Katja (Female)", gender="female"),
-            TtsVoice(id="de-DE-ConradNeural", label="Conrad (Male)", gender="male"),
-        ),
-    ),
-    "es": TtsLanguage(
-        iso="es",
-        param_value="es-ES-ElviraNeural",
-        voices=(
-            TtsVoice(id="es-ES-ElviraNeural", label="Elvira (Female)", gender="female"),
-            TtsVoice(id="es-ES-AlvaroNeural", label="Alvaro (Male)", gender="male"),
-        ),
-    ),
-    "it": TtsLanguage(
-        iso="it",
-        param_value="it-IT-ElsaNeural",
-        voices=(
-            TtsVoice(id="it-IT-ElsaNeural", label="Elsa (Female)", gender="female"),
-            TtsVoice(id="it-IT-DiegoNeural", label="Diego (Male)", gender="male"),
-        ),
-    ),
-    "hu": TtsLanguage(
-        iso="hu",
-        param_value="hu-HU-NoemiNeural",
-        voices=(
-            TtsVoice(id="hu-HU-NoemiNeural", label="Noémi (Female)", gender="female"),
-            TtsVoice(id="hu-HU-TamasNeural", label="Tamás (Male)", gender="male"),
-        ),
-    ),
-    "ja": TtsLanguage(
-        iso="ja",
-        param_value="ja-JP-NanamiNeural",
-        voices=(
-            TtsVoice(id="ja-JP-NanamiNeural", label="Nanami (Female)", gender="female"),
-            TtsVoice(id="ja-JP-KeitaNeural", label="Keita (Male)", gender="male"),
-        ),
-    ),
-}
-
 # -- MiniMax T2A v2 (speech-2.8-hd / speech-2.8-turbo) ----------------------
 # ``language_boost``: "Hungarian" (full name).  MiniMax's voice_id catalog
 # (~327 ids) is independent of language -- the ``language_boost`` field is
@@ -361,7 +290,6 @@ VOXCPM2_LANGUAGES: dict[str, TtsLanguage] = {
 # Map model id → its language table.
 TTS_LANGUAGE_MAP: dict[str, dict[str, TtsLanguage]] = {
     "cartesia": CARTESIA_LANGUAGES,
-    "edge_tts": EDGE_TTS_LANGUAGES,
     "minimax": MINIMAX_LANGUAGES,
     "piper": PIPER_LANGUAGES,
     "voxcpm2": VOXCPM2_LANGUAGES,

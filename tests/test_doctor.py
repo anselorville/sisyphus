@@ -21,9 +21,9 @@ def test_required_keys_follow_the_selected_providers() -> None:
 
 
 def test_a_keyless_provider_needs_no_env_var() -> None:
-    needs = doctor.required_keys("zhipu", "edge_tts", "deepseek")
+    needs = doctor.required_keys("zhipu", "local", "deepseek")
 
-    assert ("Edge TTS", None, "speech output") in needs
+    assert ("local", None, "speech output") in needs
 
 
 def test_mimo_tts_requires_its_own_key() -> None:

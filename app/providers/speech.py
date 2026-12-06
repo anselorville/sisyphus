@@ -28,7 +28,6 @@ from pipecat.utils.tracing.service_decorators import traced_tts
 from pipecat.workers.runner import WorkerRunner
 
 from app.config import Settings
-from app.edge_tts_services import EDGE_TTS_DEFAULT_VOICE, build_edge_tts
 from app.gateway_client import GatewayUnavailableError, stream_tts_via_gateway
 from app.local_services import build_local_tts
 from app.mimo_tts_services import build_mimo_tts
@@ -144,8 +143,6 @@ def _build_cloud_tts_for_provider(
             instructions=instructions,
             speed=speed,
         )
-    if provider == "edge_tts":
-        return build_edge_tts(default_voice=voice or EDGE_TTS_DEFAULT_VOICE)
     if provider == VOXCPM2_CUDA_PROVIDER:
         if not settings.voxcpm2_cuda_base_url:
             raise RuntimeError(

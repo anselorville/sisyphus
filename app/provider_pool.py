@@ -15,7 +15,6 @@ DEFAULT_SPEECH_PRIORITY: tuple[str, ...] = (
     "mimo",
     "VoxCPM2-CUDA",
     "cartesia",
-    "edge_tts",
     "openrouter",
 )
 
@@ -74,7 +73,6 @@ def baseline_fitness(capability: str, provider: str, profile: str = "zh-en-mixed
             "minimax": FitnessPrior(96.0 if is_mandarin else 88.0, 95.0, 500.0),
             "mimo": FitnessPrior(92.0 if is_mandarin else 85.0, 84.0, 1200.0),
             "VoxCPM2-CUDA": FitnessPrior(90.0 if is_mandarin else 80.0, 84.0, 1200.0),
-            "edge_tts": FitnessPrior(78.0, 60.0, 1500.0),
             "cartesia": FitnessPrior(72.0, 42.0, 2000.0),
             "openrouter": FitnessPrior(65.0, 30.0, 2500.0),
         }
@@ -330,8 +328,6 @@ def is_provider_configured(settings: Settings, capability: str, provider: str) -
             return bool(settings.minimax_api_key)
         if provider == "cartesia":
             return bool(settings.cartesia_api_key)
-        if provider == "edge_tts":
-            return True
         if provider == "openrouter":
             return bool(settings.openrouter_api_key and settings.openrouter_tts_models)
         if provider == "VoxCPM2-CUDA":
