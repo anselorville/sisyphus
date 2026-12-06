@@ -25,7 +25,6 @@ pub const DEFAULT_SPEECH_PRIORITY: &[&str] = &[
     "mimo",
     "VoxCPM2-CUDA",
     "cartesia",
-    "edge_tts",
     "openrouter",
 ];
 
@@ -193,6 +192,8 @@ pub struct EnvCredentials {
     pub mimo_api_key: String,
     pub mimo_base_url: String,
     pub zhipu_api_key: String,
+    pub zhipu_asr_url: String,
+    pub minimax_asr_url: String,
     pub cartesia_api_key: String,
     pub cartesia_language: String,
     pub deepgram_api_key: String,
@@ -234,11 +235,30 @@ impl EnvCredentials {
             }
         };
 
+        let zhipu_asr_url = {
+            let v = env_str("ZHIPU_ASR_URL");
+            if v.is_empty() {
+                "https://open.bigmodel.cn/api/paas/v4/audio/transcriptions".to_string()
+            } else {
+                v
+            }
+        };
+        let minimax_asr_url = {
+            let v = env_str("MINIMAX_ASR_URL");
+            if v.is_empty() {
+                "https://api.minimax.cn/v1/speech_to_text".to_string()
+            } else {
+                v
+            }
+        };
+
         Self {
             minimax_api_key: env_str("MINIMAX_API_KEY"),
             mimo_api_key,
             mimo_base_url,
             zhipu_api_key: env_str("GLM_API_KEY"),
+            zhipu_asr_url,
+            minimax_asr_url,
             cartesia_api_key: env_str("CARTESIA_API_KEY"),
             cartesia_language: cartesia_lang,
             deepgram_api_key: env_str("DEEPGRAM_API_KEY"),
@@ -269,8 +289,6 @@ impl EnvCredentials {
                 "openrouter" => {
                     !self.openrouter_api_key.is_empty() && !self.openrouter_tts_models.is_empty()
                 }
-                // edge_tts requires Python edge-tts websocket protocol / currently 403;
-                // handled only when explicitly present in Python fallback.
                 _ => false,
             },
             Capability::Transcription => match provider {
@@ -300,6 +318,23 @@ impl GatewayConfig {
     pub fn load(providers_path: PathBuf) -> Self {
         let credentials = EnvCredentials::from_env();
         let (providers_file, last_mtime) = read_providers_file(&providers_path);
+        Self {
+            credentials,
+            providers_path,
+            providers_file,
+            last_mtime,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn from_parts(
+        providers_path: PathBuf,
+        providers_file: ModelProvidersFile,
+        credentials: EnvCredentials,
+    ) -> Self {
+        let last_mtime = std::fs::metadata(&providers_path)
+            .and_then(|m| m.modified())
+            .ok();
         Self {
             credentials,
             providers_path,
@@ -450,4 +485,178 @@ fn parse_csv_env(name: &str) -> Vec<String> {
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
         .collect()
+}
+
+#[cfg(test)]
+pub fn empty_test_credentials() -> EnvCredentials {
+    EnvCredentials {
+        minimax_api_key: String::new(),
+        mimo_api_key: String::new(),
+        mimo_base_url: "https://api.xiaomimimo.com/v1".to_string(),
+        zhipu_api_key: String::new(),
+        zhipu_asr_url: "https://open.bigmodel.cn/api/paas/v4/audio/transcriptions".to_string(),
+        minimax_asr_url: "https://api.minimax.cn/v1/speech_to_text".to_string(),
+        cartesia_api_key: String::new(),
+        cartesia_language: "zh".to_string(),
+        deepgram_api_key: String::new(),
+        openrouter_api_key: String::new(),
+        openrouter_tts_models: Vec::new(),
+        openrouter_asr_models: Vec::new(),
+        voxcpm2_cuda_base_url: String::new(),
+        voxcpm2_cuda_seed: 42,
+        voxcpm2_cuda_cfg_value: 2.0,
+        voxcpm2_cuda_inference_timesteps: 5,
+        voxcpm2_cuda_voice_design: "neutral".to_string(),
+        tts_provider_priority: Vec::new(),
+        asr_provider_priority: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_json_path(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("sisyphus-gw-{tag}-{nanos}.json"))
+    }
+
+    #[test]
+    fn parses_model_providers_file_with_preferences_and_weights() {
+        let path = temp_json_path("parse");
+        std::fs::write(
+            &path,
+            r#"{
+                "routing": {
+                    "profile": "en",
+                    "strategy": "strict_priority",
+                    "hedge_after_tts_ms": 250,
+                    "weights": { "mandarin_fit": 0.2, "efficiency": 0.6, "priority": 0.2 },
+                    "provider_preferences": {
+                        "cartesia": { "enabled": false },
+                        "mimo": { "mandarin_fit": 99.0 }
+                    }
+                },
+                "cloud": {
+                    "speech": { "provider": "mimo", "model": "mimo-v2.5-tts", "priority": ["mimo", "minimax", "cartesia"] },
+                    "transcription": { "provider": "zhipu", "model": "glm-asr-2512", "priority": ["zhipu", "mimo"] }
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let (parsed, mtime) = read_providers_file(&path);
+        assert!(mtime.is_some());
+        assert_eq!(parsed.routing.profile, "en");
+        assert_eq!(parsed.routing.hedge_after_tts_ms, 250);
+        let w = parsed.routing.effective_weights(None);
+        assert!((w.efficiency - 0.6).abs() < 1e-6);
+        assert_eq!(parsed.cloud.speech.provider.as_deref(), Some("mimo"));
+        assert_eq!(
+            parsed.routing.provider_preferences["cartesia"].enabled,
+            Some(false)
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn missing_or_malformed_providers_file_falls_back_to_defaults() {
+        let missing = temp_json_path("missing");
+        let (file, _) = read_providers_file(&missing);
+        assert_eq!(file.routing.profile, "zh-en-mixed");
+        assert_eq!(file.routing.hedge_after_tts_ms, 500);
+
+        let bad = temp_json_path("bad");
+        std::fs::write(&bad, "{not valid json").unwrap();
+        let (file2, _) = read_providers_file(&bad);
+        assert_eq!(file2.routing.strategy, "adaptive_mandarin_hedged");
+        let _ = std::fs::remove_file(bad);
+    }
+
+    #[test]
+    fn effective_weights_vary_by_profile_when_not_explicit() {
+        let policy = RoutingPolicy::default();
+        let en = policy.effective_weights(Some("en"));
+        assert!((en.mandarin_fit - 0.10).abs() < 1e-6);
+        assert!((en.efficiency - 0.70).abs() < 1e-6);
+
+        let bal = policy.effective_weights(Some("balanced"));
+        assert!((bal.mandarin_fit - 0.25).abs() < 1e-6);
+
+        let mix = policy.effective_weights(None);
+        assert!((mix.mandarin_fit - 0.45).abs() < 1e-6);
+    }
+
+    #[test]
+    fn configured_pool_filters_unconfigured_and_disabled_providers() {
+        let mut creds = empty_test_credentials();
+        creds.minimax_api_key = "mm".to_string();
+        creds.mimo_api_key = "mi".to_string();
+        creds.cartesia_api_key = "ca".to_string();
+
+        let mut file = ModelProvidersFile::default();
+        file.cloud.speech.provider = Some("mimo".to_string());
+        file.cloud.speech.priority = Some(vec![
+            "mimo".to_string(),
+            "cartesia".to_string(),
+            "minimax".to_string(),
+            "VoxCPM2-CUDA".to_string(),
+        ]);
+        file.routing.provider_preferences.insert(
+            "cartesia".to_string(),
+            ProviderPreferenceOverride {
+                mandarin_fit: None,
+                efficiency_prior: None,
+                enabled: Some(false),
+            },
+        );
+
+        let cfg = GatewayConfig::from_parts(temp_json_path("pool"), file, creds);
+        let pool = cfg.configured_pool(Capability::Speech);
+        assert_eq!(pool, vec!["mimo".to_string(), "minimax".to_string()]);
+    }
+
+    #[test]
+    fn resolved_model_precedence_and_force_reload() {
+        let path = temp_json_path("reload");
+        std::fs::write(
+            &path,
+            r#"{"cloud":{"speech":{"provider":"minimax","model":"speech-2.8-turbo"}}}"#,
+        )
+        .unwrap();
+
+        let mut creds = empty_test_credentials();
+        creds.minimax_api_key = "mm".to_string();
+        let (file, _) = read_providers_file(&path);
+        let mut cfg = GatewayConfig::from_parts(path.clone(), file, creds);
+
+        assert_eq!(
+            cfg.resolved_model(Capability::Speech, "minimax", Some("custom-model")),
+            "custom-model"
+        );
+        assert_eq!(
+            cfg.resolved_model(Capability::Speech, "minimax", None),
+            "speech-2.8-turbo"
+        );
+        assert_eq!(
+            cfg.resolved_model(Capability::Speech, "mimo", None),
+            DEFAULT_MIMO_TTS_MODEL
+        );
+
+        std::fs::write(
+            &path,
+            r#"{"cloud":{"speech":{"provider":"minimax","model":"speech-2.8-hd"}}}"#,
+        )
+        .unwrap();
+        cfg.force_reload();
+        assert_eq!(
+            cfg.resolved_model(Capability::Speech, "minimax", None),
+            "speech-2.8-hd"
+        );
+        let _ = std::fs::remove_file(path);
+    }
 }

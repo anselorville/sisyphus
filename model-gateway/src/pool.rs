@@ -100,11 +100,6 @@ pub fn baseline_fitness(cap: Capability, provider: &str, profile: &str) -> Fitne
                 efficiency_prior: 84.0,
                 target_latency_ms: 1200.0,
             },
-            "edge_tts" => FitnessPrior {
-                mandarin_fit: 78.0,
-                efficiency_prior: 60.0,
-                target_latency_ms: 1500.0,
-            },
             "cartesia" => FitnessPrior {
                 mandarin_fit: 72.0,
                 efficiency_prior: 42.0,
@@ -465,5 +460,82 @@ mod tests {
         assert!(!ranked[1].available);
         assert!(ranked[1].cooldown_remaining_s >= 115.0);
         assert_eq!(ranked[1].last_error_kind, Some(ErrorKind::Unreachable));
+    }
+
+    #[test]
+    fn classify_error_kind_covers_all_variants() {
+        assert_eq!(classify_error_kind("HTTP 401 unauthorized"), ErrorKind::Auth);
+        assert_eq!(classify_error_kind("HTTP 403 forbidden"), ErrorKind::Auth);
+        assert_eq!(classify_error_kind("error 1113 insufficient credit"), ErrorKind::Quota);
+        assert_eq!(classify_error_kind("429 too many requests"), ErrorKind::RateLimit);
+        assert_eq!(classify_error_kind("connection refused on 127.0.0.1"), ErrorKind::Unreachable);
+        assert_eq!(classify_error_kind("upstream gateway timeout"), ErrorKind::Transient);
+    }
+
+    #[test]
+    fn record_success_clears_failure_cooldown_and_reset_clears_state() {
+        let health = ProviderPoolHealth::default();
+        health.record_failure("mimo", "429 rate limit");
+        let after_fail = health.rank_candidates(
+            Capability::Speech,
+            &["mimo".to_string(), "minimax".to_string()],
+            &RoutingPolicy::default(),
+            None,
+        );
+        assert!(!after_fail[1].available);
+        assert_eq!(after_fail[1].provider, "mimo");
+
+        health.record_success("mimo", 150.0, 320.0);
+        let after_ok = health.rank_candidates(
+            Capability::Speech,
+            &["mimo".to_string(), "minimax".to_string()],
+            &RoutingPolicy::default(),
+            None,
+        );
+        assert!(after_ok.iter().all(|c| c.available));
+
+        health.record_failure("minimax", "HTTP 401 unauthorized");
+        health.reset();
+        let after_reset = health.rank_candidates(
+            Capability::Speech,
+            &["mimo".to_string(), "minimax".to_string()],
+            &RoutingPolicy::default(),
+            None,
+        );
+        assert!(after_reset.iter().all(|c| c.available && c.calls == 0));
+    }
+
+    #[test]
+    fn provider_preferences_override_prior_and_reorders_candidates() {
+        let health = ProviderPoolHealth::default();
+        let mut policy = RoutingPolicy::default();
+        policy.provider_preferences.insert(
+            "mimo".to_string(),
+            crate::config::ProviderPreferenceOverride {
+                mandarin_fit: Some(99.0),
+                efficiency_prior: Some(99.0),
+                enabled: Some(true),
+            },
+        );
+        let ranked = health.rank_candidates(
+            Capability::Speech,
+            &["cartesia".to_string(), "mimo".to_string()],
+            &policy,
+            None,
+        );
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].provider, "mimo");
+        assert_eq!(ranked[0].mandarin_fit, 99.0);
+        assert_eq!(ranked[0].efficiency_score, 99.0);
+
+        let mut strict_policy = policy.clone();
+        strict_policy.strategy = "strict_priority".to_string();
+        let strict_ranked = health.rank_candidates(
+            Capability::Speech,
+            &["cartesia".to_string(), "mimo".to_string()],
+            &strict_policy,
+            None,
+        );
+        assert_eq!(strict_ranked[0].provider, "cartesia");
     }
 }

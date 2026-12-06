@@ -32,7 +32,7 @@ pub async fn transcribe_asr(
                 .text("response_format", "json".to_string())
                 .part("file", part);
             let mut req = http
-                .post("https://api.minimax.cn/v1/speech_to_text")
+                .post(&cfg.credentials.minimax_asr_url)
                 .bearer_auth(api_key)
                 .multipart(form);
             if let Some(hint) = language_hint.filter(|s| !s.trim().is_empty()) {
@@ -122,7 +122,7 @@ pub async fn transcribe_asr(
                 form = form.text("language", hint.trim().to_string());
             }
             let resp = http
-                .post("https://open.bigmodel.cn/api/paas/v4/audio/transcriptions")
+                .post(&cfg.credentials.zhipu_asr_url)
                 .bearer_auth(api_key)
                 .multipart(form)
                 .send()

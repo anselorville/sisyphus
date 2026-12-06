@@ -369,3 +369,197 @@ async fn pool_reset_handler(State(state): State<Arc<AppState>>) -> Json<Value> {
     state.asr_health.reset();
     Json(json!({ "ok": true }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, body::Body, routing::post};
+    use serde_json::json;
+    use tokio::{net::TcpListener, sync::RwLock};
+
+    use crate::{
+        audio::encode_wav_pcm16,
+        config::{GatewayConfig, ModelProvidersFile, empty_test_credentials},
+    };
+
+    async fn spawn_mock_upstream() -> String {
+        async fn chat(Json(body): Json<Value>) -> Response {
+            if body.get("stream").and_then(|v| v.as_bool()) == Some(true) {
+                let pcm = vec![10u8, 0, 20, 0, 30, 0, 40, 0];
+                let sse = format!(
+                    "data: {}\n\ndata: [DONE]\n\n",
+                    json!({ "choices": [{ "delta": { "audio": { "data": B64.encode(pcm) } } }] })
+                );
+                return (
+                    StatusCode::OK,
+                    [("Content-Type", "text/event-stream")],
+                    Body::from(sse),
+                )
+                    .into_response();
+            }
+            (
+                StatusCode::OK,
+                Json(json!({ "choices": [{ "message": { "content": "路由集成测试成功" } }] })),
+            )
+                .into_response()
+        }
+
+        let app = Router::new().route("/v1/chat/completions", post(chat));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{addr}/v1")
+    }
+
+    async fn spawn_gateway(mimo_base: String) -> String {
+        let mut creds = empty_test_credentials();
+        creds.mimo_api_key = "mimo-route-test".to_string();
+        creds.mimo_base_url = mimo_base;
+        let mut file = ModelProvidersFile::default();
+        file.cloud.speech.provider = Some("mimo".into());
+        file.cloud.transcription.provider = Some("mimo".into());
+
+        let cfg = GatewayConfig::from_parts(
+            std::path::PathBuf::from("/nonexistent/model_providers.json"),
+            file,
+            creds,
+        );
+        let state = AppState {
+            config: Arc::new(RwLock::new(cfg)),
+            http: reqwest::Client::new(),
+            minimax_pool: MiniMaxWsPool::new(0),
+            speech_health: ProviderPoolHealth::default(),
+            asr_health: ProviderPoolHealth::default(),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, build_router(state)).await;
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn routes_health_status_reload_and_reset() {
+        let upstream = spawn_mock_upstream().await;
+        let gw = spawn_gateway(upstream).await;
+        let client = reqwest::Client::new();
+
+        let health: Value = client
+            .get(format!("{gw}/health"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(health["status"], "ok");
+        assert_eq!(health["service"], "sisyphus-model-gateway");
+
+        let status: Value = client
+            .get(format!("{gw}/v1/pool/status"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(status.get("speech").is_some());
+        assert!(status.get("transcription").is_some());
+        assert_eq!(status["speech"][0]["provider"], "mimo");
+
+        let reload: Value = client
+            .post(format!("{gw}/v1/pool/reload"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(reload.get("routing").is_some());
+
+        let reset: Value = client
+            .post(format!("{gw}/v1/pool/reset"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reset["ok"], true);
+    }
+
+    #[tokio::test]
+    async fn routes_tts_stream_validation_and_pcm_headers() {
+        let upstream = spawn_mock_upstream().await;
+        let gw = spawn_gateway(upstream).await;
+        let client = reqwest::Client::new();
+
+        let bad_empty = client
+            .post(format!("{gw}/v1/tts/stream"))
+            .json(&json!({ "text": "   " }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_empty.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let bad_provider = client
+            .post(format!("{gw}/v1/tts/stream"))
+            .json(&json!({ "text": "hello", "provider": "cartesia" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_provider.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let ok = client
+            .post(format!("{gw}/v1/tts/stream"))
+            .json(&json!({ "text": "你好", "sample_rate": 16000 }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), reqwest::StatusCode::OK);
+        assert_eq!(ok.headers().get("X-Gateway-Provider").unwrap(), "mimo");
+        assert_eq!(ok.headers().get("X-Gateway-Sample-Rate").unwrap(), "16000");
+        assert_eq!(ok.headers().get("X-Gateway-Hedged").unwrap(), "0");
+        let bytes = ok.bytes().await.unwrap();
+        assert!(!bytes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn routes_asr_transcribe_validation_and_success() {
+        let upstream = spawn_mock_upstream().await;
+        let gw = spawn_gateway(upstream).await;
+        let client = reqwest::Client::new();
+
+        let bad_b64 = client
+            .post(format!("{gw}/v1/asr/transcribe"))
+            .json(&json!({ "audio_b64": "%%%invalid%%%" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_b64.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let empty_b64 = client
+            .post(format!("{gw}/v1/asr/transcribe"))
+            .json(&json!({ "audio_b64": "" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(empty_b64.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let wav = encode_wav_pcm16(&[0; 320], 16000, 1);
+        let ok = client
+            .post(format!("{gw}/v1/asr/transcribe"))
+            .json(&json!({ "audio_b64": B64.encode(wav), "language_hint": "zh" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), reqwest::StatusCode::OK);
+        let body: Value = ok.json().await.unwrap();
+        assert_eq!(body["text"], "路由集成测试成功");
+        assert_eq!(body["provider"], "mimo");
+        assert_eq!(body["hedged"], false);
+    }
+}

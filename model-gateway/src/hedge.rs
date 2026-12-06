@@ -611,3 +611,361 @@ pub async fn execute_asr_hedged(
         .join("; ");
     Err(format!("All ASR providers failed: {summary}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        Json, Router,
+        body::Body,
+        extract::State,
+        http::StatusCode,
+        response::{IntoResponse, Response},
+        routing::post,
+    };
+    use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+    use serde_json::json;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::net::TcpListener;
+
+    use crate::{
+        audio::encode_wav_pcm16,
+        config::{ModelProvidersFile, empty_test_credentials},
+    };
+
+    #[derive(Clone, Default)]
+    struct MockUpstreamState {
+        mimo_delay_ms: u64,
+        mimo_status: u16,
+        zhipu_delay_ms: u64,
+        zhipu_status: u16,
+        voxcpm_status: u16,
+        mimo_hits: Arc<AtomicUsize>,
+        zhipu_hits: Arc<AtomicUsize>,
+    }
+
+    async fn mock_mimo_chat(
+        State(st): State<MockUpstreamState>,
+        Json(body): Json<serde_json::Value>,
+    ) -> Response {
+        st.mimo_hits.fetch_add(1, Ordering::SeqCst);
+        if st.mimo_delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(st.mimo_delay_ms)).await;
+        }
+        let status = StatusCode::from_u16(if st.mimo_status == 0 { 200 } else { st.mimo_status })
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        if !status.is_success() {
+            return (status, "mock mimo error").into_response();
+        }
+        if body.get("stream").and_then(|v| v.as_bool()) == Some(true) {
+            let pcm = vec![1u8, 0, 2, 0, 3, 0, 4, 0];
+            let sse = format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                json!({ "choices": [{ "delta": { "audio": { "data": B64.encode(pcm) } } }] })
+            );
+            return (
+                StatusCode::OK,
+                [("Content-Type", "text/event-stream")],
+                Body::from(sse),
+            )
+                .into_response();
+        }
+        (
+            StatusCode::OK,
+            Json(json!({ "choices": [{ "message": { "content": "来自米莫的识别" } }] })),
+        )
+            .into_response()
+    }
+
+    async fn mock_zhipu_asr(State(st): State<MockUpstreamState>) -> Response {
+        st.zhipu_hits.fetch_add(1, Ordering::SeqCst);
+        if st.zhipu_delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(st.zhipu_delay_ms)).await;
+        }
+        let status = StatusCode::from_u16(if st.zhipu_status == 0 { 200 } else { st.zhipu_status })
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        if !status.is_success() {
+            return (status, "mock zhipu error").into_response();
+        }
+        (StatusCode::OK, Json(json!({ "text": "来自智谱的识别" }))).into_response()
+    }
+
+    async fn mock_voxcpm_tts(State(st): State<MockUpstreamState>) -> Response {
+        let status = StatusCode::from_u16(if st.voxcpm_status == 0 { 200 } else { st.voxcpm_status })
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        if !status.is_success() {
+            return (status, "mock voxcpm error").into_response();
+        }
+        let wav = encode_wav_pcm16(&[100, 0, 200, 0, 50, 0, 25, 0], 24000, 1);
+        let sse = format!("event: audio\ndata: {}\n\nevent: done\ndata: {{}}\n\n", B64.encode(wav));
+        (
+            StatusCode::OK,
+            [("Content-Type", "text/event-stream")],
+            Body::from(sse),
+        )
+            .into_response()
+    }
+
+    async fn spawn_mock_upstream(state: MockUpstreamState) -> String {
+        let app = Router::new()
+            .route("/v1/chat/completions", post(mock_mimo_chat))
+            .route("/zhipu/asr", post(mock_zhipu_asr))
+            .route("/v1/tts/stream", post(mock_voxcpm_tts))
+            .with_state(state);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{addr}")
+    }
+
+    fn cfg_for_mock(base: &str) -> GatewayConfig {
+        let mut creds = empty_test_credentials();
+        creds.mimo_api_key = "mimo-test".to_string();
+        creds.mimo_base_url = format!("{base}/v1");
+        creds.zhipu_api_key = "zhipu-test".to_string();
+        creds.zhipu_asr_url = format!("{base}/zhipu/asr");
+        creds.voxcpm2_cuda_base_url = base.to_string();
+        GatewayConfig::from_parts(
+            std::path::PathBuf::from("/nonexistent/model_providers.json"),
+            ModelProvidersFile::default(),
+            creds,
+        )
+    }
+
+    #[tokio::test]
+    async fn asr_hedged_fast_primary_wins_without_hedge() {
+        let st = MockUpstreamState::default();
+        let hits_zhipu = st.zhipu_hits.clone();
+        let base = spawn_mock_upstream(st).await;
+        let cfg = cfg_for_mock(&base);
+        let http = Client::new();
+        let health = ProviderPoolHealth::default();
+        let wav = encode_wav_pcm16(&[0; 320], 16000, 1);
+
+        let winner = execute_asr_hedged(
+            vec![
+                ("mimo".into(), "mimo-v2.5-asr".into()),
+                ("zhipu".into(), "glm-asr-2512".into()),
+            ],
+            wav,
+            Some("zh".to_string()),
+            &cfg,
+            &http,
+            &health,
+            500,
+            2000,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(winner.provider, "mimo");
+        assert_eq!(winner.text, "来自米莫的识别");
+        assert!(!winner.hedged);
+        assert_eq!(winner.attempts.len(), 1);
+        assert_eq!(hits_zhipu.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn asr_hedged_slow_primary_loses_race_to_secondary() {
+        let st = MockUpstreamState {
+            mimo_delay_ms: 400,
+            ..Default::default()
+        };
+        let base = spawn_mock_upstream(st).await;
+        let cfg = cfg_for_mock(&base);
+        let http = Client::new();
+        let health = ProviderPoolHealth::default();
+        let wav = encode_wav_pcm16(&[0; 320], 16000, 1);
+
+        let winner = execute_asr_hedged(
+            vec![
+                ("mimo".into(), "mimo-v2.5-asr".into()),
+                ("zhipu".into(), "glm-asr-2512".into()),
+            ],
+            wav,
+            None,
+            &cfg,
+            &http,
+            &health,
+            40,
+            2000,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(winner.provider, "zhipu");
+        assert_eq!(winner.text, "来自智谱的识别");
+        assert!(winner.hedged);
+    }
+
+    #[tokio::test]
+    async fn asr_hedged_primary_fast_error_fails_over_immediately_and_marks_unhealthy() {
+        let st = MockUpstreamState {
+            mimo_status: 429,
+            ..Default::default()
+        };
+        let base = spawn_mock_upstream(st).await;
+        let cfg = cfg_for_mock(&base);
+        let http = Client::new();
+        let health = ProviderPoolHealth::default();
+        let wav = encode_wav_pcm16(&[0; 320], 16000, 1);
+
+        let winner = execute_asr_hedged(
+            vec![
+                ("mimo".into(), "mimo-v2.5-asr".into()),
+                ("zhipu".into(), "glm-asr-2512".into()),
+            ],
+            wav,
+            None,
+            &cfg,
+            &http,
+            &health,
+            2000,
+            2000,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(winner.provider, "zhipu");
+        assert_eq!(winner.attempts.len(), 2);
+        assert_eq!(winner.attempts[0].status, "error");
+        let ranked = health.rank_candidates(
+            crate::config::Capability::Transcription,
+            &["mimo".into(), "zhipu".into()],
+            &cfg.providers_file.routing,
+            None,
+        );
+        assert_eq!(ranked[0].provider, "zhipu");
+        assert!(!ranked[1].available);
+    }
+
+    #[tokio::test]
+    async fn asr_hedged_all_failed_returns_error_summary() {
+        let st = MockUpstreamState {
+            mimo_status: 500,
+            zhipu_status: 500,
+            ..Default::default()
+        };
+        let base = spawn_mock_upstream(st).await;
+        let cfg = cfg_for_mock(&base);
+        let http = Client::new();
+        let health = ProviderPoolHealth::default();
+        let wav = encode_wav_pcm16(&[0; 320], 16000, 1);
+
+        let err = execute_asr_hedged(
+            vec![
+                ("mimo".into(), "mimo-v2.5-asr".into()),
+                ("zhipu".into(), "glm-asr-2512".into()),
+            ],
+            wav,
+            None,
+            &cfg,
+            &http,
+            &health,
+            50,
+            2000,
+        )
+        .await
+        .err()
+        .unwrap();
+
+        assert!(err.contains("All ASR providers failed"));
+        assert!(err.contains("mimo"));
+        assert!(err.contains("zhipu"));
+    }
+
+    #[tokio::test]
+    async fn tts_hedged_fast_primary_streams_pcm_and_fails_over_on_error() {
+        let st = MockUpstreamState::default();
+        let base = spawn_mock_upstream(st).await;
+        let cfg = cfg_for_mock(&base);
+        let http = Client::new();
+        let minimax_pool = MiniMaxWsPool::new(0);
+        let health = ProviderPoolHealth::default();
+
+        let req = TtsAttemptRequest {
+            text: "你好".into(),
+            model: String::new(),
+            voice: None,
+            speed: None,
+            instructions: None,
+            profile: "zh-en-mixed".into(),
+            sample_rate: 24000,
+        };
+
+        let mut winner = execute_tts_hedged(
+            vec![
+                ("mimo".into(), "mimo-v2.5-tts".into()),
+                ("VoxCPM2-CUDA".into(), "streaming".into()),
+            ],
+            req.clone(),
+            &cfg,
+            &http,
+            &minimax_pool,
+            &health,
+            500,
+            2000,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("tts failed: {e}"));
+        assert_eq!(winner.provider, "mimo");
+        assert!(!winner.hedged);
+        let first = winner.stream.recv().await.unwrap().unwrap();
+        assert!(!first.is_empty());
+
+        // Now fail primary and verify failover to VoxCPM2-CUDA.
+        let st2 = MockUpstreamState {
+            mimo_status: 500,
+            ..Default::default()
+        };
+        let base2 = spawn_mock_upstream(st2).await;
+        let cfg2 = cfg_for_mock(&base2);
+        let mut winner2 = execute_tts_hedged(
+            vec![
+                ("mimo".into(), "mimo-v2.5-tts".into()),
+                ("VoxCPM2-CUDA".into(), "streaming".into()),
+            ],
+            req,
+            &cfg2,
+            &http,
+            &minimax_pool,
+            &health,
+            500,
+            2000,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("tts failover failed: {e}"));
+        assert_eq!(winner2.provider, "VoxCPM2-CUDA");
+        let chunk2 = winner2.stream.recv().await.unwrap().unwrap();
+        assert!(!chunk2.is_empty());
+
+        // Empty candidates error check.
+        let empty_err = execute_tts_hedged(
+            vec![],
+            TtsAttemptRequest {
+                text: "hi".into(),
+                model: String::new(),
+                voice: None,
+                speed: None,
+                instructions: None,
+                profile: "zh-en-mixed".into(),
+                sample_rate: 24000,
+            },
+            &cfg2,
+            &http,
+            &minimax_pool,
+            &health,
+            100,
+            1000,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(empty_err.contains("No configured TTS providers"));
+    }
+}
