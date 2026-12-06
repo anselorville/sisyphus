@@ -382,7 +382,6 @@ def test_each_runtime_default_matches_the_table() -> None:
         "client/src/settings/serverAddress.ts": [rf'DEFAULT_SERVER_ADDRESS = "http://localhost:{backend}"'],
         "client/vite.config.ts": [rf"port:\s*{frontend},\s*strictPort:\s*true"],
         "client/src-tauri/tauri.conf.json": [rf'"devUrl":\s*"http://localhost:{frontend}"'],
-        "scripts/raspberry-pi/install-kiosk.sh": [rf"127\.0\.0\.1:{frontend}/"],
         ".env.example": [
             rf"^WEBRTC_PORT={backend}$",
             rf"^MODEL_GATEWAY_PORT={gateway}$",

@@ -11,8 +11,6 @@
 | 模型网关 model-gateway（Rust） | **7862** | 127.0.0.1 | 后端（`MODEL_GATEWAY_URL`） | 原默认 7870 |
 | 前端 frontend（Vite） | **1420** | 本机回环（Vite 只绑 `::1`） | 浏览器（`http://localhost:1420`） | 固定：`client/vite.config.ts` 的 `strictPort` 和 Tauri 的 `devUrl` 都写死了它 |
 
-树莓派 kiosk 不连这台 Mac 的 1420：`scripts/raspberry-pi/install-kiosk.sh` 在 Pi 自己的 `127.0.0.1:1420` 上提供 `client/dist`。
-
 ## 不属于 sisyphus 的端口
 
 | 端口 | 归属 | 说明 |
@@ -31,7 +29,7 @@
   - `app/config.py`
   - `model-gateway/src/main.rs`
   - `client/src/settings/serverAddress.ts`、`client/vite.config.ts`、`client/src-tauri/tauri.conf.json`
-  - `scripts/raspberry-pi/install-kiosk.sh`、`.env.example`
+  - `.env.example`
 
 ## 谁能被停掉
 

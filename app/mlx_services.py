@@ -78,75 +78,12 @@ from typing import Any
 from loguru import logger
 from openai import AsyncOpenAI, BadRequestError
 from pipecat.frames.frames import ErrorFrame, Frame
-from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.services.openai.stt import OpenAISTTService
 from pipecat.services.settings import TTSSettings, assert_given
 from pipecat.services.tts_service import TTSService
 from pipecat.utils.tracing.service_decorators import traced_tts
 
 from app.config import Settings
-
-
-def build_mlx_llm(
-    settings: Settings,
-    system_prompt: str,
-    *,
-    temperature: float | None = None,
-    top_p: float | None = None,
-    enable_thinking: bool = False,
-) -> OpenAILLMService:
-    """Construct the oMLX translation LLM service (generic OpenAI-compatible
-    Pipecat LLM service, pointed at the local oMLX server, using the same
-    translation-only system prompt as the cloud/offline paths).
-
-    Requires a running oMLX server at `settings.omlx_base_url` with
-    `settings.omlx_llm_model` already loaded.
-
-    `chat_template_kwargs: {"enable_thinking": enable_thinking}` controls
-    Qwen3.5's chain-of-thought "thinking" mode, defaulting to `False`
-    (disabled) for latency: verified live, a single translation took ~51s
-    (1598 reasoning tokens for a two-line answer) with thinking enabled,
-    vs. well under a second with `enable_thinking=False`. Real-time
-    translation cannot afford the former as a default -- but it's now a
-    real Model Lab tunable (`omlx:qwen3_5`'s `enable_thinking` field, see
-    app/model_adapters/specs/omlx_qwen3_5.json) for a user who explicitly
-    wants higher-quality, slower responses sometimes (e.g. while tuning a
-    persona/system prompt via the preview loop, not necessarily mid live
-    conversation).
-
-    This must be nested under `extra={"extra_body": {...}}`, NOT
-    `extra={"chat_template_kwargs": {...}}` directly: `Settings.extra` is
-    merged as top-level kwargs into the underlying `openai` SDK's
-    `chat.completions.create(**params)` call (see
-    `BaseOpenAILLMService.get_chat_completions`), and that call only
-    accepts kwargs it actually knows about -- `chat_template_kwargs` isn't
-    one of them and raises `TypeError: unexpected keyword argument`
-    (verified live: every single translation request failed instantly with
-    exactly this error until fixed). `extra_body` is the SDK's own
-    documented escape hatch for vendor-specific JSON fields like this one --
-    its contents are merged into the raw request body without going through
-    parameter validation.
-
-    `temperature`/`top_p` (from the Model Lab feature -- see
-    app/model_settings.py) are forwarded only when given; the constructor's
-    own defaults (`NOT_GIVEN`, meaning "omit from the request") apply
-    otherwise.
-    """
-    overrides: dict[str, float] = {}
-    if temperature is not None:
-        overrides["temperature"] = temperature
-    if top_p is not None:
-        overrides["top_p"] = top_p
-    return OpenAILLMService(
-        api_key=settings.omlx_api_key,
-        base_url=settings.omlx_base_url,
-        settings=OpenAILLMService.Settings(
-            model=settings.omlx_llm_model,
-            system_instruction=system_prompt,
-            extra={"extra_body": {"chat_template_kwargs": {"enable_thinking": enable_thinking}}},
-            **overrides,
-        ),
-    )
 
 
 class MlxSTTService(OpenAISTTService):

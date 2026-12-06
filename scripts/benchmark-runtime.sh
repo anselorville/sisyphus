@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Task 19: runs this repo's performance test suites (Python + TypeScript)
-# and writes/updates .proj-init/performance-baseline.md with machine
+# and writes/updates docs/performance-baseline.md with machine
 # identity, runtime versions, and the measured p50/p95/p99, RSS, and
 # event-loop-lag numbers those suites print (as `PERF_METRIC <name> <value>
 # <unit>` lines -- this script never re-measures anything itself; it only
@@ -20,7 +20,7 @@
 #                                                      #   accelerated version `pytest` already
 #                                                      #   runs normally. Takes ~9 hours.
 #
-# Design doc reference: .proj-init/04-autonomous-swarm-voice-agent-software-design.md
+# Design doc reference: archived in tag archive/v0-legacy-monolith (.proj-init/04-autonomous-swarm-voice-agent-software-design.md)
 # section 15.5 (the performance budget table) and 15.6 (verification
 # requirements).
 #
@@ -36,7 +36,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-BASELINE_FILE="$REPO_ROOT/.proj-init/performance-baseline.md"
+BASELINE_FILE="$REPO_ROOT/docs/performance-baseline.md"
 
 # --- argument parsing --------------------------------------------------------
 

@@ -74,59 +74,56 @@ def _presets_path() -> Path:
     return Path(os.environ.get("MODEL_PRESETS_PATH", _DEFAULT_PATH))
 
 
-# Builtin presets for the "text" capability -- same system_prompt_override
-# values as documented in the design spec.
+# Builtin presets for the "text" capability -- voice assistant persona presets
+# (kept neutral for Marcus; translation presets retired in v2.0).
 _TEXT_BUILTINS: list[dict[str, Any]] = [
     {
         "id": "builtin:text:default",
-        "name": "默认翻译专家",
+        "name": "默认助手 (Marcus)",
         "builtin": True,
         "values": {},
     },
     {
-        "id": "builtin:text:simultaneous",
-        "name": "同声传译（极简直译）",
+        "id": "builtin:text:concise",
+        "name": "极简口语回答",
         "builtin": True,
         "values": {
             "system_prompt_override": (
-                "You are a professional simultaneous interpreter. Translate as literally and concisely "
-                "as possible, preserving the speaker's exact meaning, register, and terminology. "
-                "Never add, soften, or expand anything."
+                "You are Marcus, a voice-first personal assistant. Answer directly in one or two "
+                "short spoken sentences without markdown, bullet lists, or filler."
             )
         },
     },
     {
         "id": "builtin:text:casual",
-        "name": "口语化意译",
+        "name": "自然随和",
         "builtin": True,
         "values": {
             "system_prompt_override": (
-                "You are a casual, natural-sounding interpreter. Translate meaning-for-meaning into "
-                "everyday conversational language, prioritizing how a native speaker would actually say it "
-                "over literal wording."
+                "You are Marcus, a warm and natural conversational partner. Keep replies concise, "
+                "spoken, and easy to follow by ear."
             )
         },
     },
     {
-        "id": "builtin:text:business",
-        "name": "商务正式",
+        "id": "builtin:text:briefing",
+        "name": "结构化简报",
         "builtin": True,
         "values": {
             "system_prompt_override": (
-                "You are a professional business interpreter. Translate into polished, formal business "
-                "language, preserving titles and honorifics, and softening bluntness into professional "
-                "courtesy where natural."
+                "You are Marcus, an analytical briefing assistant. Lead with the core conclusion "
+                "first, then give at most two key supporting points in plain spoken prose."
             )
         },
     },
     {
-        "id": "builtin:text:kids",
-        "name": "儿童友好",
+        "id": "builtin:text:research",
+        "name": "深度检索分析",
         "builtin": True,
         "values": {
             "system_prompt_override": (
-                "You are a friendly interpreter for conversations with children. Translate into simple, "
-                "warm, easy words a young child understands, keeping sentences short."
+                "You are Marcus, a technical research partner. Synthesize verified facts clearly, "
+                "flag uncertainty explicitly, and keep spoken summaries focused."
             )
         },
     },
