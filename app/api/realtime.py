@@ -60,17 +60,61 @@ def _create_session_event_sink(
     context_provider=None,
     *,
     session_id: str | None = None,
+    notify_empty_turn: bool = False,
+    empty_turn_grace_s: float = 0.75,
 ):
     """Build an event_sink shared by WebRTC and device WebSocket pipelines."""
     last_final_text = ""
     last_final_at = 0.0
     dedup_window_s = 3.0
+    turn_id = 0
+    turn_had_transcript = False
+    pending_empty_task: asyncio.Task[None] | None = None
+
+    def _cancel_pending_empty() -> None:
+        nonlocal pending_empty_task
+        if pending_empty_task is not None and not pending_empty_task.done():
+            pending_empty_task.cancel()
+        pending_empty_task = None
+
+    async def _emit_empty_turn_error(expected_turn: int, ts: str) -> None:
+        nonlocal pending_empty_task
+        try:
+            await asyncio.sleep(empty_turn_grace_s)
+            if expected_turn == turn_id and not turn_had_transcript:
+                with contextlib.suppress(Exception):
+                    await send_client_message(
+                        {
+                            "type": "voice.error",
+                            "code": "stt_empty",
+                            "message": "没听清，请再说一次",
+                            "recoverable": True,
+                            "timestamp": ts,
+                        }
+                    )
+        except asyncio.CancelledError:
+            return
+        finally:
+            if expected_turn == turn_id:
+                pending_empty_task = None
 
     async def event_sink(event) -> None:
-        nonlocal last_final_text, last_final_at
+        nonlocal last_final_text, last_final_at, turn_id, turn_had_transcript, pending_empty_task
         if session_id and getattr(event, "interaction_id", None) is None:
             event = msgspec.structs.replace(event, interaction_id=session_id)
-        if event.type == "voice.transcript.final":
+        if event.type == "voice.user.started":
+            turn_id += 1
+            turn_had_transcript = False
+            _cancel_pending_empty()
+        elif event.type == "voice.user.stopped":
+            if notify_empty_turn and not turn_had_transcript:
+                _cancel_pending_empty()
+                pending_empty_task = asyncio.create_task(
+                    _emit_empty_turn_error(turn_id, event.timestamp)
+                )
+        elif event.type == "voice.transcript.final":
+            turn_had_transcript = True
+            _cancel_pending_empty()
             text = event.payload.get("text", "")
             now = time.monotonic()
             if text and text == last_final_text and (now - last_final_at) < dedup_window_s:
@@ -331,6 +375,7 @@ async def device_ws(websocket: WebSocket) -> None:
         _send_ws_json,
         context_provider=lambda: device_context_holder["value"],
         session_id=conn_id,
+        notify_empty_turn=True,
     )
     worker = build_device_websocket_worker(
         websocket,

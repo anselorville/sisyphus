@@ -146,6 +146,82 @@ class SessionIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent_client[1]["code"], "sidecar_unavailable")
         self.assertTrue(sent_client[1]["recoverable"])
 
+    async def test_notify_empty_turn_emits_stt_empty_and_suppresses_on_transcript(self) -> None:
+        sent_client: list[dict] = []
+
+        async def _send_client(msg: dict) -> None:
+            sent_client.append(msg)
+
+        bridge = _FakeBridge(connected=True)
+        sink = _create_session_event_sink(
+            bridge,
+            _send_client,
+            session_id="dev-empty",  # type: ignore[arg-type]
+            notify_empty_turn=True,
+            empty_turn_grace_s=0.05,
+        )
+
+        # Turn 1: user starts & stops speaking, but no transcript ever arrives -> stt_empty error.
+        await sink(
+            RealtimeEvent(
+                event_id="e-u1-start",
+                sequence=1,
+                source="pipecat",
+                type="voice.user.started",
+                timestamp="2026-12-06T00:00:01Z",
+                payload={},
+            )
+        )
+        await sink(
+            RealtimeEvent(
+                event_id="e-u1-stop",
+                sequence=2,
+                source="pipecat",
+                type="voice.user.stopped",
+                timestamp="2026-12-06T00:00:02Z",
+                payload={},
+            )
+        )
+        await asyncio.sleep(0.1)
+        empty_errors = [m for m in sent_client if m.get("type") == "voice.error" and m.get("code") == "stt_empty"]
+        self.assertEqual(len(empty_errors), 1)
+        self.assertTrue(empty_errors[0]["recoverable"])
+
+        # Turn 2: transcript arrives before grace window -> stt_empty is suppressed.
+        sent_client.clear()
+        await sink(
+            RealtimeEvent(
+                event_id="e-u2-start",
+                sequence=3,
+                source="pipecat",
+                type="voice.user.started",
+                timestamp="2026-12-06T00:00:03Z",
+                payload={},
+            )
+        )
+        await sink(
+            RealtimeEvent(
+                event_id="e-u2-stop",
+                sequence=4,
+                source="pipecat",
+                type="voice.user.stopped",
+                timestamp="2026-12-06T00:00:04Z",
+                payload={},
+            )
+        )
+        await sink(
+            RealtimeEvent(
+                event_id="e-u2-fin",
+                sequence=5,
+                source="pipecat",
+                type="voice.transcript.final",
+                timestamp="2026-12-06T00:00:04Z",
+                payload={"text": "今天天气怎么样"},
+            )
+        )
+        await asyncio.sleep(0.1)
+        self.assertFalse(any(m.get("code") == "stt_empty" for m in sent_client))
+
 
 class DevicesEndpointTests(unittest.TestCase):
     def test_devices_and_status_reflect_active_hardware_terminal(self) -> None:
