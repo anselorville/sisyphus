@@ -83,6 +83,14 @@ def browser_message_for_media_event(event: RealtimeEvent) -> dict[str, Any] | No
     return _message(event)
 
 
+def _first_non_empty_str(payload: dict[str, Any], *keys: str) -> str | None:
+    for key in keys:
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
 def browser_message_for_sidecar_event(event: RealtimeEvent) -> dict[str, Any] | None:
     """Browser message for an event from the sidecar, or None if the browser doesn't get it."""
     if event.type in _TASK_EVENT_TYPES or event.type == "session.topics.updated":
@@ -92,4 +100,36 @@ def browser_message_for_sidecar_event(event: RealtimeEvent) -> dict[str, Any] | 
         if not isinstance(event.payload.get("state"), str):
             return None
         return _message(event)
+    if event.type == "diplomacy.elevation.requested":
+        request_id = _first_non_empty_str(event.payload, "request_id")
+        if request_id is None:
+            return None
+        message: dict[str, Any] = {
+            "type": "diplomacy.elevation.requested",
+            "timestamp": event.timestamp,
+            "request_id": request_id,
+        }
+        action = _first_non_empty_str(event.payload, "action", "target", "tool_name")
+        if action is not None:
+            message["action"] = action
+        impact = _first_non_empty_str(event.payload, "impact", "operation")
+        if impact is not None:
+            message["impact"] = impact
+        task_id = event.task_id if isinstance(event.task_id, str) and event.task_id else _first_non_empty_str(event.payload, "task_id")
+        if task_id is not None:
+            message["task_id"] = task_id
+        return message
+    if event.type == "diplomacy.elevation.resolved":
+        request_id = _first_non_empty_str(event.payload, "request_id")
+        if request_id is None:
+            return None
+        message = {
+            "type": "diplomacy.elevation.resolved",
+            "timestamp": event.timestamp,
+            "request_id": request_id,
+        }
+        approved = event.payload.get("approved")
+        if isinstance(approved, bool):
+            message["approved"] = approved
+        return message
     return None

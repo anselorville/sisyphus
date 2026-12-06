@@ -314,8 +314,9 @@ export class TurnDecider {
     const rule = this.reflex.route(input.transcript, routeState);
     const ruleAnswer = input.pending ? classifyAnswerByRule(input.transcript) : undefined;
 
-    // Explicit commands are obeyed on the spot: no network, no second opinion.
-    if (rule.kind === "stop_speech" || rule.kind === "cancel") {
+    // Explicit commands and explicit answers to an open elevation dialog are
+    // obeyed on the spot: no network, no second opinion.
+    if (rule.kind === "stop_speech" || rule.kind === "cancel" || rule.kind === "elevation_response") {
       return { route: rule, answer: ruleAnswer };
     }
 

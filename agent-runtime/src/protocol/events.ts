@@ -50,6 +50,7 @@ export const REALTIME_EVENT_TYPES = [
   "tool.completed",
   "tool.failed",
   "diplomacy.elevation.requested",
+  "diplomacy.elevation.response",
   "diplomacy.elevation.resolved",
   "session.topics.updated",
   "session.topic.changed",

@@ -53,13 +53,17 @@ export interface DiplomacyPersistenceOptions {
    */
   readonly nextSequence?: () => number;
   /** Called whenever a persistence write or broadcast throws -- diagnostics only, mirrors ../telemetry/runtime-metrics.ts's onPersistError. Never re-thrown, so a DB/broadcast failure never surfaces back through CapabilityGateway.execute(). */
-  readonly onPersistError?: (error: unknown, context: "onLog" | "onElevationRequested" | "onElevationResolved") => void;
+  readonly onPersistError?: (
+    error: unknown,
+    context: "onLog" | "onElevationRequested" | "onElevationResolved" | "onElevationDenied",
+  ) => void;
 }
 
 export interface DiplomacyPersistenceHooks {
   readonly onLog: (entry: DiplomacyLogEntry) => Promise<void>;
   readonly onElevationRequested: (request: PendingElevationRequest) => Promise<void>;
   readonly onElevationResolved: (approval: ElevationApprovalRecord) => Promise<void>;
+  readonly onElevationDenied: (request: PendingElevationRequest) => Promise<void>;
 }
 
 function defaultSequenceCounter(): () => number {
@@ -89,7 +93,7 @@ export function createDiplomacyPersistenceHooks(options: DiplomacyPersistenceOpt
   }
 
   async function guard(
-    context: "onLog" | "onElevationRequested" | "onElevationResolved",
+    context: "onLog" | "onElevationRequested" | "onElevationResolved" | "onElevationDenied",
     run: () => Promise<void>,
   ): Promise<void> {
     try {
@@ -162,10 +166,26 @@ export function createDiplomacyPersistenceHooks(options: DiplomacyPersistenceOpt
           buildEvent("diplomacy.elevation.resolved", {
             request_id: approval.requestId,
             target: approval.target,
+            approved: true,
             approved_at: approval.approvedAt,
             expires_at: approval.expiresAt ?? null,
           }),
         );
+      }),
+
+    onElevationDenied: (request) =>
+      guard("onElevationDenied", async () => {
+        const event = buildEvent("diplomacy.elevation.resolved", {
+          request_id: request.requestId,
+          target: request.target,
+          approved: false,
+          resolved_at: now().toISOString(),
+        });
+        options.broadcast({
+          ...event,
+          task_id: request.envelope.taskId,
+          source: "tool",
+        });
       }),
   };
 }

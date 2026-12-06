@@ -262,4 +262,33 @@ describe("CapabilityGateway.execute -- ELEVATE", () => {
     expect(requestA.requestId).not.toBe(requestB.requestId);
     expect(gateway.pendingElevations.map((p) => p.target).sort()).toEqual(["target-x", "target-y"]);
   });
+
+  it("deny() removes pending elevation, fires onElevationDenied once, and rejects execution", async () => {
+    const officer = new FakeDiplomacyOfficer("ELEVATE");
+    const deniedRequests: string[] = [];
+    const gateway = new CapabilityGateway({
+      officer,
+      onElevationDenied: (req) => {
+        deniedRequests.push(req.requestId);
+      },
+    });
+    const operation = vi.fn().mockResolvedValue("ok");
+    const request = await extractRequest(gateway.execute(action({ targetSummary: "target-deny" }), operation));
+
+    expect(gateway.pendingElevations).toHaveLength(1);
+    await expect(gateway.deny(request.requestId)).resolves.toBe(true);
+    expect(gateway.pendingElevations).toHaveLength(0);
+    expect(deniedRequests).toEqual([request.requestId]);
+
+    // Unknown or already-resolved request returns false and does not fire callback again.
+    await expect(gateway.deny(request.requestId)).resolves.toBe(false);
+    await expect(gateway.deny("non-existent")).resolves.toBe(false);
+    expect(deniedRequests).toEqual([request.requestId]);
+
+    // Original operation was never authorized.
+    await expect(gateway.execute(action({ targetSummary: "target-deny" }), operation)).rejects.toThrow(
+      ElevationRequiredError,
+    );
+    expect(operation).not.toHaveBeenCalled();
+  });
 });

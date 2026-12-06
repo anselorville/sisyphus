@@ -20,6 +20,7 @@ import { PiRoleSessionManager } from "../../src/roles/session-manager.js";
 import { GENERAL_ROLE_MANIFEST, WEB_ROLE_MANIFEST } from "../../src/roles/manifests.js";
 import type { PiSession, PiSessionProvider } from "../../src/roles/types.js";
 import { ReflexRouter } from "../../src/routing/reflex-router.js";
+import { CapabilityGateway, ElevationRequiredError } from "../../src/tools/capability-gateway.js";
 import { TrafficCommander } from "../../src/voice/traffic-commander.js";
 import { VoiceHerald } from "../../src/voice/voice-herald.js";
 import type { RealtimeEvent, RealtimeEventType } from "../../src/protocol/events.js";
@@ -231,6 +232,7 @@ async function makeHarness(
   fillerStartMs = 5_000,
   fillerIntervalMs = 10_000,
   eventLog?: (event: RealtimeEvent) => void,
+  capabilityGateway?: CapabilityGateway,
 ): Promise<Harness> {
   const db = await DatabaseClient.open(join(tempDir, `test-${randomUUID()}.sqlite3`));
   const registry = new RoleManifestRegistry();
@@ -258,6 +260,7 @@ async function makeHarness(
     fillerStartMs,
     fillerIntervalMs,
     eventLog,
+    capabilityGateway,
   });
   return { db, taskNest, executor, captured, session };
 }
@@ -272,10 +275,15 @@ function eventsOfType(captured: RealtimeEvent[], type: string): RealtimeEvent[] 
   return captured.filter((e) => e.type === type);
 }
 
-function inboundEvent(type: RealtimeEventType, payload: Record<string, unknown>): RealtimeEvent {
+function inboundEvent(
+  type: RealtimeEventType,
+  payload: Record<string, unknown>,
+  interactionId?: string,
+): RealtimeEvent {
   return {
     event_id: randomUUID(),
     sequence: 1,
+    ...(interactionId ? { interaction_id: interactionId } : {}),
     source: "pipecat",
     type,
     timestamp: new Date().toISOString(),
@@ -572,6 +580,107 @@ describe("Scenario: device environment context", () => {
     // The task record still shows what the user said, not the injected block.
     const created = eventsOfType(captured, "task.created")[0];
     expect(created?.payload["goal"]).toBe("明天天气怎么样？");
+
+    await db.close();
+  });
+});
+
+describe("Scenario: diplomacy elevation confirmation loop (B1)", () => {
+  async function createPendingElevation(gateway: CapabilityGateway, targetSummary = "shutdown printer-01") {
+    try {
+      await gateway.execute(
+        {
+          taskId: "task-elev",
+          roleId: "device",
+          toolName: "device-tools.shutdown",
+          targetSummary,
+          reversible: false,
+          affectedObjects: 1,
+          externalAudience: 0,
+          sensitiveData: false,
+          threatensAvailability: true,
+          operation: "shutdown",
+        },
+        async () => "ran",
+      );
+    } catch (error) {
+      if (error instanceof ElevationRequiredError) {
+        return error.request;
+      }
+      throw error;
+    }
+    throw new Error("expected ElevationRequiredError");
+  }
+
+  it("handles inbound diplomacy.elevation.response (allow & deny) via capabilityGateway", async () => {
+    const resolved: Array<{ requestId: string; approved: boolean }> = [];
+    const gateway = new CapabilityGateway({
+      officer: { evaluate: async () => "ELEVATE" },
+      onElevationResolved: (approval) => {
+        resolved.push({ requestId: approval.requestId, approved: true });
+      },
+      onElevationDenied: (request) => {
+        resolved.push({ requestId: request.requestId, approved: false });
+      },
+    });
+    const session = new EchoPiSession();
+    const { db, executor, captured } = await makeHarness(session, 50, 5_000, 10_000, undefined, gateway);
+
+    const reqAllow = await createPendingElevation(gateway, "target-allow");
+    await executor.handleInboundEvent(
+      inboundEvent("diplomacy.elevation.response", { request_id: reqAllow.requestId, allow: true }, "conv-ui"),
+      "conn-ui",
+    );
+
+    const reqDeny = await createPendingElevation(gateway, "target-deny");
+    await executor.handleInboundEvent(
+      inboundEvent("diplomacy.elevation.response", { request_id: reqDeny.requestId, allow: false }, "conv-ui"),
+      "conn-ui",
+    );
+
+    expect(resolved).toEqual([
+      { requestId: reqAllow.requestId, approved: true },
+      { requestId: reqDeny.requestId, approved: false },
+    ]);
+    expect(eventsOfType(captured, "task.created")).toHaveLength(0);
+    expect(speechTexts(captured)).toEqual(["好的，已允许。", "好的，已取消该操作。"]);
+
+    await db.close();
+  });
+
+  it("resolves spoken approval/denial (including 1-char '好') without creating a task", async () => {
+    const resolved: Array<{ requestId: string; approved: boolean }> = [];
+    const gateway = new CapabilityGateway({
+      officer: { evaluate: async () => "ELEVATE" },
+      onElevationResolved: (approval) => {
+        resolved.push({ requestId: approval.requestId, approved: true });
+      },
+      onElevationDenied: (request) => {
+        resolved.push({ requestId: request.requestId, approved: false });
+      },
+    });
+    const session = new EchoPiSession();
+    const { db, executor, captured } = await makeHarness(session, 50, 5_000, 10_000, undefined, gateway);
+
+    const reqVoiceApprove = await createPendingElevation(gateway, "target-voice-1");
+    await executor.handleInboundEvent(
+      inboundEvent("voice.transcript.final", { text: "好" }, "conv-voice"),
+      "conn-voice",
+    );
+
+    const reqVoiceDeny = await createPendingElevation(gateway, "target-voice-2");
+    await executor.handleInboundEvent(
+      inboundEvent("voice.transcript.final", { text: "不要" }, "conv-voice"),
+      "conn-voice",
+    );
+
+    expect(resolved).toEqual([
+      { requestId: reqVoiceApprove.requestId, approved: true },
+      { requestId: reqVoiceDeny.requestId, approved: false },
+    ]);
+    expect(gateway.pendingElevations).toHaveLength(0);
+    expect(eventsOfType(captured, "task.created")).toHaveLength(0);
+    expect(speechTexts(captured)).toEqual(["好的，已允许。", "好的，已取消该操作。"]);
 
     await db.close();
   });

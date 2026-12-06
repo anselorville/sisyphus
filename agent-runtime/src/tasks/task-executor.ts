@@ -22,6 +22,7 @@ import type { TaskNest } from "./task-nest.js";
 import type { TrafficCommander } from "../voice/traffic-commander.js";
 import type { SpeechDirective, VoiceHerald } from "../voice/voice-herald.js";
 import type { InfoHub } from "../hub/info-hub.js";
+import type { CapabilityGateway } from "../tools/capability-gateway.js";
 import { EventSequencer } from "../protocol/sequence.js";
 import { DecisionEngine } from "../decision/decision-engine.js";
 import { JevClient } from "../decision/jev-client.js";
@@ -85,6 +86,8 @@ export interface TaskExecutorOptions {
     pendingQuestion(): { readonly summary: string; readonly roleId: string } | undefined;
     recordAnswer(kind: AnswerKind): void;
   };
+  /** Gateway holding pending elevations; enables voice and UI elevation confirmation. */
+  readonly capabilityGateway?: Pick<CapabilityGateway, "pendingElevations" | "approve" | "deny">;
   /**
    * Decides what each user turn means (see ../decision/turn-decision.ts).
    * Default: the deterministic ReflexRouter alone, which is what tests and a
@@ -112,6 +115,7 @@ export class TaskExecutor {
   private readonly hub: InfoHub | undefined;
   private readonly eventLog: ((event: RealtimeEvent) => void) | undefined;
   private readonly confirmation: TaskExecutorOptions["confirmation"];
+  private readonly capabilityGateway: TaskExecutorOptions["capabilityGateway"];
   private readonly turnDecider: TurnDecider;
   private readonly onTerminal: (() => void) | undefined;
   private readonly ackGraceMs: number;
@@ -151,6 +155,7 @@ export class TaskExecutor {
     this.onTerminal = options.onTerminal;
     this.eventLog = options.eventLog;
     this.confirmation = options.confirmation;
+    this.capabilityGateway = options.capabilityGateway;
     this.turnDecider = options.turnDecider ?? new TurnDecider({ engine: new DecisionEngine({ client: new JevClient(), mode: "off" }), reflex: options.reflexRouter });
     const ownSequencer = new EventSequencer();
     this.nextSequence = options.nextSequence ?? ((): number => ownSequencer.next());
@@ -174,6 +179,14 @@ export class TaskExecutor {
       this.speechSuppressed = true;
       return;
     }
+    if (event.type === "diplomacy.elevation.response") {
+      const requestId = typeof event.payload["request_id"] === "string" ? event.payload["request_id"].trim() : "";
+      const allow = event.payload["allow"];
+      if (requestId && typeof allow === "boolean") {
+        await this.resolveElevation(requestId, allow, event.interaction_id ?? connectionId);
+      }
+      return;
+    }
     if (event.type !== "voice.transcript.final") return;
     this.speechSuppressed = false;
     const deviceContext = event.payload["context"];
@@ -187,8 +200,10 @@ export class TaskExecutor {
     const text = typeof raw === "string" ? raw.trim() : "";
     // Filler fragments ("那", "嗯", "啊") from VAD splits at mid-speech
     // pauses are not real requests: answering them produces nonsense turns
-    // ("你的话好像没说完？"). Ignore very short utterances entirely.
-    if (!text || text.length < 2) return;
+    // ("你的话好像没说完？"). Ignore very short utterances unless an
+    // elevation confirmation is pending (where "好" / "行" is a valid answer).
+    const hasPendingElevation = (this.capabilityGateway?.pendingElevations.length ?? 0) > 0;
+    if (!text || (text.length < 2 && !hasPendingElevation)) return;
     console.log(`[task-executor] inbound transcript "${text.slice(0, 60)}" (event ${event.event_id})`);
     await this.onVoiceTranscript(text, event.interaction_id ?? connectionId, event.event_id, new TurnTrace({ transcriptAt: event.timestamp }));
   };
@@ -228,6 +243,13 @@ export class TaskExecutor {
 
     if (decision.kind === "cancel" || decision.kind === "stop_speech") {
       await this.handleCancel(interactionId);
+      return;
+    }
+    if (decision.kind === "elevation_response") {
+      const oldest = this.capabilityGateway?.pendingElevations[0];
+      if (oldest) {
+        await this.resolveElevation(oldest.requestId, Boolean(decision.approved), interactionId);
+      }
       return;
     }
     if (decision.kind === "steer" && active) {
@@ -279,13 +301,36 @@ export class TaskExecutor {
   }
 
   private buildRouteState(active: ActiveTaskInfo | undefined): RouteState {
+    const oldestElevation = this.capabilityGateway?.pendingElevations[0];
     return {
       activeTask: active ? { taskId: active.taskId, roleId: active.roleId } : undefined,
+      pendingElevation: oldestElevation
+        ? { requestId: oldestElevation.requestId, taskId: oldestElevation.envelope.taskId }
+        : undefined,
       capabilityProviders: this.roleRegistry.list().map((manifest) => ({
         roleId: manifest.id,
         capabilities: manifest.capabilities,
       })),
     };
+  }
+
+  private async resolveElevation(requestId: string, allow: boolean, interactionId: string): Promise<void> {
+    if (!this.capabilityGateway) return;
+    const pending = this.capabilityGateway.pendingElevations.find((item) => item.requestId === requestId);
+    if (!pending) return;
+
+    this.speechSuppressed = false;
+    const taskId = pending.envelope.taskId;
+    if (allow) {
+      await this.capabilityGateway.approve(requestId, pending.target);
+      this.deliverSpeech({ text: "好的，已允许。", kind: "elevation", taskId }, taskId, interactionId);
+      return;
+    }
+
+    const denied = await this.capabilityGateway.deny(requestId);
+    if (denied) {
+      this.deliverSpeech({ text: "好的，已取消该操作。", kind: "elevation", taskId }, taskId, interactionId);
+    }
   }
 
   private startTask(taskId: string, roleId: string, interactionId: string, text: string, ack: AckNeed, trace: TurnTrace): void {

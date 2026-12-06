@@ -19,7 +19,12 @@ from app.config import Settings
 from app.latency import build_latency_observer
 from app.providers import build_stt, build_tts
 
-from .audio_gate import MicGateProcessor, TTSOutputGateProcessor, VadTurnFramesProcessor
+from .audio_gate import (
+    ClientControlBridgeProcessor,
+    MicGateProcessor,
+    TTSOutputGateProcessor,
+    VadTurnFramesProcessor,
+)
 from .events import EventSequence, RealtimeEvent
 from .pre_synth_queue import PreSynthQueueProcessor
 from .speech_queue import SpeechQueue
@@ -108,6 +113,10 @@ def build_transport_media_pipeline(
         processors.insert(1, VADProcessor(vad_analyzer=build_auto_vad_analyzer(settings)))
         # VADProcessor only emits VAD* frames; barge-in needs the user-turn frames.
         processors.insert(2, VadTurnFramesProcessor())
+
+    # Translate client control messages (e.g. UI Allow/Deny clicks) ahead of
+    # MicGateProcessor/VADProcessor in both WebRTC and device WebSocket pipelines.
+    processors.insert(1, ClientControlBridgeProcessor(sink, sequence))
 
     return Pipeline(processors), {
         "transport": transport,

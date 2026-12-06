@@ -107,6 +107,8 @@ export interface CapabilityGatewayOptions {
   readonly onElevationRequested?: (request: PendingElevationRequest) => void | Promise<void>;
   /** Called when approve() records a new approval -- the hook point for `diplomacy.elevation.resolved`. */
   readonly onElevationResolved?: (approval: ElevationApprovalRecord) => void | Promise<void>;
+  /** Called when deny() rejects a pending elevation -- hook point for `diplomacy.elevation.resolved` (`approved: false`). */
+  readonly onElevationDenied?: (request: PendingElevationRequest) => void | Promise<void>;
 }
 
 const DEFAULT_ELEVATION_TTL_MS = 5 * 60 * 1000;
@@ -126,6 +128,7 @@ export class CapabilityGateway {
   private readonly onLog: (entry: DiplomacyLogEntry) => void | Promise<void>;
   private readonly onElevationRequested: (request: PendingElevationRequest) => void | Promise<void>;
   private readonly onElevationResolved: (approval: ElevationApprovalRecord) => void | Promise<void>;
+  private readonly onElevationDenied: (request: PendingElevationRequest) => void | Promise<void>;
 
   /** Currently-open (not yet resolved by a consumed approval) elevation requests, keyed by requestId. */
   private readonly pendingRequests = new Map<string, PendingElevationRequest>();
@@ -140,6 +143,7 @@ export class CapabilityGateway {
     this.onLog = options.onLog ?? ((): void => {});
     this.onElevationRequested = options.onElevationRequested ?? ((): void => {});
     this.onElevationResolved = options.onElevationResolved ?? ((): void => {});
+    this.onElevationDenied = options.onElevationDenied ?? ((): void => {});
   }
 
   /** Durable log entries recorded so far, oldest first. Read-only (see the module doc comment on persistence shape). */
@@ -188,6 +192,7 @@ export class CapabilityGateway {
    * the envelope's own targetSummary, and only once (see executeElevated()).
    */
   async approve(requestId: string, target: string): Promise<ElevationApprovalRecord> {
+    this.pendingRequests.delete(requestId);
     const approvedAt = this.now().toISOString();
     const expiresAtMs = this.elevationTtlMs > 0 ? this.now().getTime() + this.elevationTtlMs : undefined;
     this.approvals.push({ requestId, target, approvedAt, expiresAtMs, consumed: false });
@@ -200,6 +205,20 @@ export class CapabilityGateway {
     };
     await this.onElevationResolved(record);
     return record;
+  }
+
+  /**
+   * Denies a pending elevation request, removing it from pendingRequests and
+   * notifying onElevationDenied without granting any approval.
+   */
+  async deny(requestId: string): Promise<boolean> {
+    const request = this.pendingRequests.get(requestId);
+    if (!request) {
+      return false;
+    }
+    this.pendingRequests.delete(requestId);
+    await this.onElevationDenied(request);
+    return true;
   }
 
   private async executeElevated<T>(envelope: ActionEnvelope, operation: () => Promise<T>): Promise<T> {

@@ -1,6 +1,10 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
+import inspect
 from typing import Any
+from uuid import uuid4
 
 from pipecat.frames.frames import (
     CancelFrame,
@@ -20,6 +24,10 @@ from pipecat.frames.frames import (
     VADUserStoppedSpeakingFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+
+from .events import EventSequence, RealtimeEvent
+
+EventSink = Callable[[RealtimeEvent], Awaitable[None] | None]
 
 
 @dataclass
@@ -162,5 +170,43 @@ class TTSOutputGateProcessor(FrameProcessor):
         if self._holding and isinstance(frame, self._GATED_FRAME_TYPES):
             self._buffer.append((frame, direction))
             return
+
+        await self.push_frame(frame, direction)
+
+
+class ClientControlBridgeProcessor(FrameProcessor):
+    """Forward client control messages (e.g. elevation.response) into the sidecar event sink."""
+
+    def __init__(
+        self,
+        event_sink: EventSink,
+        sequence: EventSequence | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(**kwargs)
+        self._event_sink = event_sink
+        self._sequence = sequence if sequence is not None else EventSequence()
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+
+        if isinstance(frame, InputTransportMessageFrame) and isinstance(frame.message, dict):
+            msg_type = frame.message.get("type")
+            if msg_type == "elevation.response":
+                request_id = frame.message.get("request_id")
+                allow = frame.message.get("allow")
+                if isinstance(request_id, str) and request_id.strip() and isinstance(allow, bool):
+                    event = RealtimeEvent(
+                        event_id=str(uuid4()),
+                        sequence=self._sequence.next(),
+                        source="pipecat",
+                        type="diplomacy.elevation.response",
+                        timestamp=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+                        payload={"request_id": request_id.strip(), "allow": allow},
+                    )
+                    result = self._event_sink(event)
+                    if inspect.isawaitable(result):
+                        await result
+                return
 
         await self.push_frame(frame, direction)

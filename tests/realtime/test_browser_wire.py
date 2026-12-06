@@ -71,5 +71,50 @@ def test_ecology_events_need_a_band() -> None:
 
 
 def test_unlisted_sidecar_events_stay_server_side() -> None:
-    for event_type in ("decision.made", "role.hatched", "voice.speech.enqueue", "diplomacy.elevation.requested"):
+    for event_type in ("decision.made", "role.hatched", "voice.speech.enqueue"):
         assert browser_message_for_sidecar_event(_event(event_type)) is None
+
+
+def test_elevation_events_are_forwarded_with_ui_fields() -> None:
+    requested = browser_message_for_sidecar_event(
+        _event(
+            "diplomacy.elevation.requested",
+            {
+                "request_id": "req-1",
+                "target": "shutdown printer-01",
+                "operation": "shutdown",
+                "tool_name": "device-tools.shutdown",
+            },
+            task_id="t1",
+        )
+    )
+    assert requested == {
+        "type": "diplomacy.elevation.requested",
+        "timestamp": "2026-11-09T00:00:00Z",
+        "request_id": "req-1",
+        "action": "shutdown printer-01",
+        "impact": "shutdown",
+        "task_id": "t1",
+    }
+
+    assert browser_message_for_sidecar_event(_event("diplomacy.elevation.requested", {})) is None
+
+    resolved_allow = browser_message_for_sidecar_event(
+        _event("diplomacy.elevation.resolved", {"request_id": "req-1", "approved": True})
+    )
+    assert resolved_allow == {
+        "type": "diplomacy.elevation.resolved",
+        "timestamp": "2026-11-09T00:00:00Z",
+        "request_id": "req-1",
+        "approved": True,
+    }
+
+    resolved_deny = browser_message_for_sidecar_event(
+        _event("diplomacy.elevation.resolved", {"request_id": "req-2", "approved": False})
+    )
+    assert resolved_deny == {
+        "type": "diplomacy.elevation.resolved",
+        "timestamp": "2026-11-09T00:00:00Z",
+        "request_id": "req-2",
+        "approved": False,
+    }

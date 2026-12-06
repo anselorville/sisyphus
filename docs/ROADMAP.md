@@ -12,7 +12,7 @@ Status legend: ✅ Done · 🚧 In Progress · ⏸ Blocked · ⏳ Planned
 | Phase | Scope | Status | Key Outcome |
 |---|---|---|---|
 | **Phase 0** | Baseline freeze, archival & doc consolidation | ✅ | Tagged `archive/v0-legacy-monolith` & `archive/xiaoai-research`; removed `legacy/` & `.proj-init/`; archived Raspberry Pi & Swarm Ecology (`archives/swarm-ecology/`); cleaned dead media-plane LLM builders; consolidated docs |
-| **Phase 1** | Rust gateway consolidation, `server.py` modularization & capability contract | ⏳ | Harden `model-gateway` tests (`hedge.rs`, `routes.rs`, `config.rs`, `providers/`); route all cloud ASR/TTS through Rust `model-gateway`; split `app/server.py`; define `voice-agent-lab` capability exchange contract; resolve B1 elevation gap |
+| **Phase 1** | Rust gateway consolidation, `server.py` modularization & capability contract | ✅ | Hardened `model-gateway` tests (`hedge.rs`, `routes.rs`, `config.rs`, `pool.rs`); retired broken `edge_tts` across Rust & Python; split `app/server.py` (1,241 → 165 lines) into `app/api/`; added `voice-agent-lab` capability contract + importer; resolved B1 elevation loop |
 | **Phase 2** | Multi-endpoint `session_id` isolation & **Hardware M1** | ⏳ | Per-session TTS/transcript routing in `app/` + `agent-runtime/`; Device Protocol v1.1 (sync `hello` metadata, `turn_mode` negotiation, `voice.error`); ESP32 FSM refactor + HTTP OTA + real-device HCI acceptance |
 | **Phase 3** | Duplex Voice Harness (S1 Live → S5 Decoupling) | ⏳ | Enable Ack Gate live; implement Ticker & Progress Narrator (S2), Turn Judge D1 (S3), Overlap Classifier D2 with ducking (S4), and Host/Execution decoupling (S5) |
 | **Phase 4** | Standalone Desktop Client (Tauri) & UX P1–P3 | ⏳ | Package standalone desktop app (`client/src-tauri/`) with Serve control, ESP32 onboarding/monitoring, and refactored `VoiceOrb` / `LiveCaption` / `SessionDrawer` UI; slim down Model Lab |
@@ -36,7 +36,7 @@ Status legend: ✅ Done · 🚧 In Progress · ⏸ Blocked · ⏳ Planned
 
 | Stage | Content | Status | Notes |
 |---|---|---|---|
-| **P0** | Voice event forwarding, `useVoiceSession` state machine, remote audio level | ✅ (except elevation) | Elevation UI blocked by B1 |
+| **P0** | Voice event forwarding, `useVoiceSession` state machine, remote audio level | ✅ | Voice events + B1 elevation confirmation wired end-to-end |
 | **P1** | `VoiceOrb`, `LiveCaption`, `SessionDrawer`, remove Connect button / decorative `EcologyPanel` | ⏳ | `AgentHomeScreen` stories updated |
 | **P2** | Talk controls, interrupt button, structured error taxonomy, elevation cards, onboarding, audio cues | ⏳ | Elevation cards depend on B1; interrupt button depends on S4 |
 | **P3** | Copy dictionary, dark mode, semantic tokens, motion & visual regression | ⏳ | Can run alongside P2 |
@@ -48,7 +48,7 @@ Status legend: ✅ Done · 🚧 In Progress · ⏸ Blocked · ⏳ Planned
 
 | ID | Issue | Impact | Resolution Path |
 |---|---|---|---|
-| **B1** | Authorization confirmation loop unwired: `CapabilityGateway.approve()` is never called in production, `buildRouteState` omits pending requests, and `App.tsx`'s Allow/Deny buttons have no server handler | P0 elevation events, P2 elevation cards | Wire confirmation flow in `agent-runtime` (or decide voice-only confirmation) and remove dead UI controls if unused |
+| **B1** | ✅ Resolved (Phase 1): `CapabilityGateway.deny()`, `TaskExecutor` `diplomacy.elevation.response` + spoken `ReflexRouter` resolution, `browser_wire` elevation forwarding, and `ClientControlBridgeProcessor` wired end-to-end | P0 elevation events, P2 elevation cards | Ready for live verification |
 | **B2** | Zhipu ASR balance exhausted (`429`) | Default Zhipu STT unavailable without top-up | Bypassed via `model_providers.json` + Rust `model-gateway` priority (`minimax` / `mimo` / `assemblyai`) |
 | **B3** | ✅ Resolved (2026-11-12): TypeSafe `451` region block bypassed via router OpenClash rule; `jev-1.14.0` operational | — | Residual risk: switching host off `en0` (192.168.2.x) to `en1` (192.168.1.x) re-triggers 451 |
 

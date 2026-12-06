@@ -381,6 +381,7 @@ export async function createAgentRuntime(options: CreateAgentRuntimeOptions = {}
       onTerminal: () => pokeScribe(),
       eventLog: (event) => eventRecorder.record(event),
       confirmation: mailConfirmation,
+      capabilityGateway,
       turnDecider: new TurnDecider({
         engine: decisionEngine,
         reflex: reflexRouter,

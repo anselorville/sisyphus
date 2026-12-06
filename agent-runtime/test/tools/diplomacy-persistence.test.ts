@@ -231,6 +231,7 @@ describe("createDiplomacyPersistenceHooks -- onElevationResolved (Roadmap #2)", 
       payload: {
         request_id: "req-1",
         target: "shutdown printer-01",
+        approved: true,
         approved_at: "2026-01-01T00:05:00.000Z",
         expires_at: "2026-01-01T00:10:00.000Z",
       },
@@ -256,5 +257,27 @@ describe("createDiplomacyPersistenceHooks -- onElevationResolved (Roadmap #2)", 
     await expect(hooks.onElevationResolved(approval())).resolves.toBeUndefined();
     expect(persistErrors).toHaveLength(1);
     expect(persistErrors[0]?.context).toBe("onElevationResolved");
+  });
+});
+
+describe("createDiplomacyPersistenceHooks -- onElevationDenied", () => {
+  it("broadcasts diplomacy.elevation.resolved with approved: false without inserting an approval", async () => {
+    const { hooks, db, broadcasts } = makeHooks();
+
+    await hooks.onElevationDenied(pendingRequest());
+
+    expect(db.calls).toEqual([]);
+    expect(broadcasts).toHaveLength(1);
+    expect(broadcasts[0]).toMatchObject({
+      source: "tool",
+      task_id: "task-1",
+      type: "diplomacy.elevation.resolved",
+      payload: {
+        request_id: "req-1",
+        target: "shutdown printer-01",
+        approved: false,
+        resolved_at: "2026-01-01T00:00:00.000Z",
+      },
+    });
   });
 });
