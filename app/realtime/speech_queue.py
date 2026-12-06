@@ -77,16 +77,26 @@ class SpeechRequest(msgspec.Struct, frozen=True):
     kind: SpeechKind
     task_id: str
     priority: int
+    replaceable: bool = True
 
 
 def speech_request_from_directive(
     text: str,
     task_id: str,
     directive_kind: str | None,
+    *,
+    replaceable: bool | None = None,
 ) -> SpeechRequest:
     """Build a queue request from one sidecar speech directive."""
     kind = speech_kind_from_directive(directive_kind)
-    return SpeechRequest(text=text, kind=kind, task_id=task_id, priority=speech_priority(kind))
+    effective_replaceable = (kind == "progress") if replaceable is None else replaceable
+    return SpeechRequest(
+        text=text,
+        kind=kind,
+        task_id=task_id,
+        priority=speech_priority(kind),
+        replaceable=effective_replaceable,
+    )
 
 
 class SpeechQueue:
@@ -142,9 +152,9 @@ class SpeechQueue:
             if self._closed:
                 raise QueueClosed("speech queue is closed")
 
-            if request.kind == "progress" and self._replace(
+            if request.kind == "progress" and request.replaceable and self._replace(
                 request,
-                lambda item: item.kind == "progress" and item.task_id == request.task_id,
+                lambda item: item.kind == "progress" and item.replaceable and item.task_id == request.task_id,
             ):
                 self._condition.notify_all()
                 return
@@ -156,7 +166,7 @@ class SpeechQueue:
                 return
 
             while len(self._items) >= self._capacity:
-                if request.kind not in _NEVER_DROPPED_KINDS:
+                if request.kind not in _NEVER_DROPPED_KINDS and request.replaceable:
                     return
                 await self._condition.wait()
                 if self._closed:

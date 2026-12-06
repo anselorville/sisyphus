@@ -222,6 +222,44 @@ class SessionIsolationTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.1)
         self.assertFalse(any(m.get("code") == "stt_empty" for m in sent_client))
 
+    async def test_forwarder_preserves_non_replaceable_progress_flag(self) -> None:
+        events = [
+            RealtimeEvent(
+                event_id="e-p1",
+                sequence=1,
+                source="swarm",
+                type="voice.speech.enqueue",
+                timestamp="2026-12-06T00:00:00Z",
+                interaction_id="dev-1",
+                task_id="t-intro",
+                payload={"text": "我是马库斯。", "kind": "progress", "replaceable": False},
+            ),
+            RealtimeEvent(
+                event_id="e-p2",
+                sequence=2,
+                source="swarm",
+                type="voice.speech.enqueue",
+                timestamp="2026-12-06T00:00:01Z",
+                interaction_id="dev-1",
+                task_id="t-intro",
+                payload={"text": "有什么需要的？", "kind": "progress", "replaceable": False},
+            ),
+        ]
+        bridge = _FakeBridge(events=events)
+        dev_queue = _FakeSpeechQueue()
+
+        async def _send_dev(_msg: dict) -> None:
+            return None
+
+        task = _start_sidecar_forwarder(
+            bridge, dev_queue, _send_dev, session_id="dev-1", endpoint_kind="device"  # type: ignore[arg-type]
+        )
+        assert task is not None
+        await task
+        self.assertEqual(len(dev_queue.requests), 2)
+        self.assertFalse(dev_queue.requests[0].replaceable)  # type: ignore[attr-defined]
+        self.assertFalse(dev_queue.requests[1].replaceable)  # type: ignore[attr-defined]
+
 
 class DevicesEndpointTests(unittest.TestCase):
     def test_devices_and_status_reflect_active_hardware_terminal(self) -> None:

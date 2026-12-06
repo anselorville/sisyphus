@@ -188,3 +188,20 @@ async def test_user_started_speaking_frame_cancels_locally_without_pipeline_star
     await processor.process_frame(UserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
 
     assert queue.current is None
+
+
+@pytest.mark.asyncio
+async def test_non_replaceable_progress_sentences_are_preserved_in_order() -> None:
+    queue = SpeechQueue(capacity=8)
+    await queue.enqueue(
+        SpeechRequest("我是马库斯，你的语音助手。", "progress", "t1", 10, replaceable=False)
+    )
+    await queue.enqueue(
+        SpeechRequest("有什么需要的？", "progress", "t1", 10, replaceable=False)
+    )
+
+    first = await queue.next()
+    second = await queue.next()
+    assert (first.text, second.text) == ("我是马库斯，你的语音助手。", "有什么需要的？")
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(queue.next(), timeout=0.01)

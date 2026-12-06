@@ -191,8 +191,15 @@ def _start_sidecar_forwarder(
                         task_id = raw_task_id if isinstance(raw_task_id, str) else "unknown"
                         raw_kind = event.payload.get("kind")
                         directive_kind = raw_kind if isinstance(raw_kind, str) else None
+                        raw_replaceable = event.payload.get("replaceable")
+                        replaceable = raw_replaceable if isinstance(raw_replaceable, bool) else None
                         await speech_queue.enqueue(
-                            speech_request_from_directive(text, task_id, directive_kind),
+                            speech_request_from_directive(
+                                text,
+                                task_id,
+                                directive_kind,
+                                replaceable=replaceable,
+                            ),
                         )
                         with contextlib.suppress(Exception):
                             await send_client_message(

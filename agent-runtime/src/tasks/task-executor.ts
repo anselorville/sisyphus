@@ -515,7 +515,15 @@ export class TaskExecutor {
           if (directive.kind === "progress" && update.type === "task.progress") {
             fillerScheduler.touch();
           }
-          const delivered = this.deliverSpeech(directive, taskId, interactionId, trace);
+          const delivered = this.deliverSpeech(
+            directive,
+            taskId,
+            interactionId,
+            trace,
+            directive.kind === "progress" && update.type === "task.progress"
+              ? { replaceable: false }
+              : undefined,
+          );
           if (delivered && directive.kind === "progress" && update.type === "task.progress") {
             deliveredProgressText += directive.text;
           }
@@ -650,7 +658,13 @@ export class TaskExecutor {
     }
   }
 
-  private deliverSpeech(directive: SpeechDirective, taskId: string, interactionId: string, trace?: TurnTrace): boolean {
+  private deliverSpeech(
+    directive: SpeechDirective,
+    taskId: string,
+    interactionId: string,
+    trace?: TurnTrace,
+    options?: { replaceable?: boolean },
+  ): boolean {
     if (this.speechSuppressed) {
       console.log(`[task-executor] SPEECH-SUPPRESSED kind=${directive.kind} "${directive.text.slice(0, 60)}"`);
       return false;
@@ -660,6 +674,7 @@ export class TaskExecutor {
     const event = this.buildEvent("voice.speech.enqueue", taskId, interactionId, {
       text: directive.text,
       kind: directive.kind,
+      ...(options?.replaceable !== undefined ? { replaceable: options.replaceable } : {}),
     });
     try {
       this.server.broadcast(event);
