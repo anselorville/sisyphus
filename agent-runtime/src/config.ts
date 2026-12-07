@@ -173,7 +173,7 @@ export const config: AgentRuntimeConfig = Object.freeze({
   networkId: readString("AGENT_RUNTIME_NETWORK_ID", "default"),
   jevMode: readDecisionMode("AGENT_RUNTIME_JEV_MODE", "live"),
   jevModel: readString("JEV_MODEL", "jev-latest"),
-  ackGateMode: readDecisionMode("AGENT_RUNTIME_ACK_GATE", "shadow"),
+  ackGateMode: readDecisionMode("AGENT_RUNTIME_ACK_GATE", "live"),
   thinkingLevel: readThinkingLevel("AGENT_RUNTIME_THINKING_LEVEL", "off"),
   modelClassRouting: Object.freeze({
     fast: parseModelRef("AGENT_RUNTIME_MODEL_FAST", DEEPSEEK_FLASH),

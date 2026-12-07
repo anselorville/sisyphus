@@ -28,7 +28,9 @@ drops unplayed audio, matching the old single-consumer behavior.
 
 from __future__ import annotations
 
+import array
 import asyncio
+import sys
 from typing import Any
 
 from loguru import logger
@@ -46,6 +48,31 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.tts_service import TTSService
 
 from .speech_queue import QueueClosed, SpeechQueue, SpeechRequest
+
+DEFAULT_DUCK_GAIN = 0.3
+
+
+def scale_pcm16_gain(audio: bytes, gain: float) -> bytes:
+    """Scale signed 16-bit little-endian PCM amplitude cleanly without audioop."""
+    if not audio or gain >= 0.999:
+        return audio
+    if gain <= 0.0:
+        return b"\x00" * len(audio)
+    usable = len(audio) - (len(audio) % 2)
+    samples = array.array("h")
+    samples.frombytes(audio[:usable])
+    if sys.byteorder != "little":
+        samples.byteswap()
+    for i, sample in enumerate(samples):
+        scaled = int(sample * gain)
+        if scaled > 32767:
+            scaled = 32767
+        elif scaled < -32768:
+            scaled = -32768
+        samples[i] = scaled
+    if sys.byteorder != "little":
+        samples.byteswap()
+    return samples.tobytes() + audio[usable:]
 
 
 class PreSynthQueueProcessor(FrameProcessor):
@@ -75,6 +102,21 @@ class PreSynthQueueProcessor(FrameProcessor):
         # Requests a worker has taken but not finished synthesizing: more
         # audio is on its way while this is non-zero.
         self._in_flight = 0
+        # S4 overlap control: reflex-layer volume ducking & pause/resume.
+        self._duck_gain = 1.0
+        self._paused_event = asyncio.Event()
+        self._paused_event.set()
+
+    def set_ducked(self, ducked: bool, *, gain: float = DEFAULT_DUCK_GAIN) -> None:
+        """Lower playback gain (~30%) during overlap classification or restore to 100%."""
+        self._duck_gain = max(0.0, min(1.0, gain)) if ducked else 1.0
+
+    def set_paused(self, paused: bool) -> None:
+        """Pause or resume playback between queued utterances without dropping audio."""
+        if paused:
+            self._paused_event.clear()
+        else:
+            self._paused_event.set()
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
@@ -98,6 +140,8 @@ class PreSynthQueueProcessor(FrameProcessor):
             self._pending.clear()
             self._next_seq = 0
             self._in_flight = 0
+            self._duck_gain = 1.0
+            self._paused_event.set()
             await self._queue.cancel_current("barge_in")
             if not isinstance(frame, InterruptionFrame):
                 # Dropping our own unplayed audio is not enough: chunks already
@@ -171,10 +215,20 @@ class PreSynthQueueProcessor(FrameProcessor):
                 next_to_play += 1
                 had_audio = False
                 while not self._closed:
+                    await self._paused_event.wait()
+                    if self._closed:
+                        return
                     chunk = await seq_queue.get()
                     if chunk is None:
                         break
                     had_audio = True
+                    if self._duck_gain < 0.999 and chunk.audio:
+                        chunk = TTSAudioRawFrame(
+                            audio=scale_pcm16_gain(chunk.audio, self._duck_gain),
+                            sample_rate=chunk.sample_rate,
+                            num_channels=chunk.num_channels,
+                            context_id=chunk.context_id,
+                        )
                     await self.push_frame(chunk)
                 # Nothing else is ready or being synthesized: this was the
                 # last sentence of the reply. The output transport ends the

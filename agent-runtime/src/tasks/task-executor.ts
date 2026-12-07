@@ -30,6 +30,10 @@ import { TurnDecider, type AnswerKind, type RoleMenuItem } from "../decision/tur
 import { LongTaskFillerScheduler } from "../voice/long-task-filler-scheduler.js";
 import { ToolAckGenerator } from "../voice/tool-ack-generator.js";
 import { planAck, type AckNeed } from "../voice/ack-gate.js";
+import { ConversationHost } from "../voice/conversation-host.js";
+import { ProgressNarrator } from "../voice/progress-narrator.js";
+import { Ticker } from "../voice/ticker.js";
+import { ToolLatencyAnalyzer } from "../telemetry/tool-latency-analyzer.js";
 import { TurnTrace } from "../telemetry/turn-trace.js";
 
 const DEFAULT_ACK_GRACE_MS = 700;
@@ -124,6 +128,10 @@ export class TaskExecutor {
   private readonly fillerStartMs: number;
   private readonly fillerIntervalMs: number;
   private readonly nextSequence: () => number;
+  private readonly latencyAnalyzer = new ToolLatencyAnalyzer();
+  private readonly ticker = new Ticker({ latencyAnalyzer: this.latencyAnalyzer });
+  private readonly progressNarrator = new ProgressNarrator();
+  private readonly conversationHost = new ConversationHost();
   private activeTask: ActiveTaskInfo | undefined;
   private activeFillerScheduler: LongTaskFillerScheduler | undefined;
   /**
@@ -269,6 +277,33 @@ export class TaskExecutor {
       return;
     }
 
+    // S5 Conversation Host: answer status/ETA inquiries ("好了吗", "还要多久"),
+    // local time/date queries, or quick greetings immediately on the
+    // conversation track while the execution-track task keeps running.
+    if (active && (decision.kind === "general_worker" || decision.kind === "capability_match")) {
+      const summary = this.ticker.statusSummary(Date.now());
+      const hostReply = this.conversationHost.tryAnswerWhileBusy(text, {
+        taskId: active.taskId,
+        roleId: active.roleId,
+        goal: active.goal,
+        elapsedMs: summary.elapsedMs,
+        activeToolName: summary.activeToolName,
+        etaRemainingMs: summary.etaRemainingMs,
+        slowerThanUsual: summary.slowerThanUsual,
+      });
+      if (hostReply) {
+        const directive = this.voiceHerald.acceptLocalSpeech(hostReply.text, "progress", active.taskId);
+        if (directive) {
+          this.deliverSpeech(directive, active.taskId, interactionId, trace, { replaceable: false });
+          this.ticker.noteAgentSpoke(Date.now(), false);
+        }
+        trace.set({ route: `host_${hostReply.kind}` });
+        trace.mark("ended");
+        this.recordTrace(trace, active.taskId, interactionId);
+        return active.taskId;
+      }
+    }
+
     // A fresh instruction while a task is already running: the Pi session
     // can only process one message at a time, so queue this transcript and
     // process it after the active task reaches a terminal state.
@@ -393,13 +428,24 @@ export class TaskExecutor {
     let receiptDelivered = false;
     let accumulatedText = "";
     let deliveredProgressText = "";
+    let completedToolsCount = 0;
+    this.ticker.startTask(Date.now());
+    this.progressNarrator.reset();
     const fillerScheduler = new LongTaskFillerScheduler({
       startDelayMs: this.fillerStartMs,
       intervalMs: this.fillerIntervalMs,
       onSpeak: (fillerText) => {
-        const directive = this.voiceHerald.acceptLocalSpeech(fillerText, "progress", taskId);
+        const nowMs = Date.now();
+        const tickDecision = this.ticker.evaluate(nowMs);
+        const narrated = this.progressNarrator.narrate({
+          decision: tickDecision,
+          completedToolsCount,
+        });
+        const spokenText = narrated ?? fillerText;
+        const directive = this.voiceHerald.acceptLocalSpeech(spokenText, "progress", taskId);
         if (directive) {
           this.deliverSpeech(directive, taskId, interactionId, trace);
+          this.ticker.noteAgentSpoke(nowMs, true);
         }
       },
     });
@@ -461,7 +507,9 @@ export class TaskExecutor {
         }
 
         if (update.type === "tool.started") {
-          const toolCallId = readString(update.payload["tool_call_id"]) ?? readString(update.payload["tool_name"]) ?? "tool";
+          const toolName = readString(update.payload["tool_name"]) ?? "tool";
+          const toolCallId = readString(update.payload["tool_call_id"]) ?? toolName;
+          this.ticker.beginTool(toolCallId, toolName, Date.now());
           fillerScheduler.begin(toolCallId);
           if (!receiptDelivered) {
             receiptDelivered = true;
@@ -469,7 +517,6 @@ export class TaskExecutor {
               clearTimeout(ackTimer);
               ackTimer = undefined;
             }
-            const toolName = readString(update.payload["tool_name"]) ?? "tool";
             const directive = this.voiceHerald.acceptLocalSpeech(
               this.toolAckGenerator.build(toolName),
               "receipt",
@@ -477,6 +524,7 @@ export class TaskExecutor {
             );
             if (directive) {
               this.deliverSpeech(directive, taskId, interactionId, trace);
+              this.ticker.noteAgentSpoke(Date.now(), false);
             }
           }
           return;
@@ -484,6 +532,8 @@ export class TaskExecutor {
 
         if (update.type === "tool.completed" || update.type === "tool.failed") {
           const toolCallId = readString(update.payload["tool_call_id"]) ?? readString(update.payload["tool_name"]) ?? "tool";
+          this.ticker.endTool(toolCallId, Date.now());
+          completedToolsCount += 1;
           fillerScheduler.end(toolCallId);
           return;
         }
@@ -555,6 +605,7 @@ export class TaskExecutor {
       this.emitTerminal("task.failed", taskId, interactionId, { reason }, undefined, trace);
     } finally {
       if (ackTimer) clearTimeout(ackTimer);
+      this.ticker.stop();
       trace.mark("ended");
       trace.set({ outcome: taskInfo.cancelled ? "cancelled" : outcome });
       this.recordTrace(trace, taskId, interactionId);

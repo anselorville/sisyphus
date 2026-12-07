@@ -13,8 +13,8 @@ Status legend: ✅ Done · 🚧 In Progress · ⏸ Blocked · ⏳ Planned
 |---|---|---|---|
 | **Phase 0** | Baseline freeze, archival & doc consolidation | ✅ | Tagged `archive/v0-legacy-monolith` & `archive/xiaoai-research`; removed `legacy/` & `.proj-init/`; archived Raspberry Pi & Swarm Ecology (`archives/swarm-ecology/`); cleaned dead media-plane LLM builders; consolidated docs |
 | **Phase 1** | Rust gateway consolidation, `server.py` modularization & capability contract | ✅ | Hardened `model-gateway` tests (`hedge.rs`, `routes.rs`, `config.rs`, `pool.rs`); retired broken `edge_tts` across Rust & Python; split `app/server.py` (1,241 → 165 lines) into `app/api/`; added `voice-agent-lab` capability contract + importer; resolved B1 elevation loop |
-| **Phase 2** | Multi-endpoint `session_id` isolation & **Hardware M1** | 🚧 | Code & compile verified: per-`session_id` TTS/transcript & `deviceContextByInteraction` isolation, shared `_BRIDGE_SEQUENCE`, `GET /api/devices`, Device Protocol v1.1 (`welcome.protocol_version`, `sidecar_connected`, `voice.error`), ESP32 `device_fsm.c` + LAN HTTP OTA (`ota_server.c` + `ota-flash.sh`). Physical USB flash + HCI soak pending hardware confirmation |
-| **Phase 3** | Duplex Voice Harness (S1 Live → S5 Decoupling) | ⏳ | Enable Ack Gate live; implement Ticker & Progress Narrator (S2), Turn Judge D1 (S3), Overlap Classifier D2 with ducking (S4), and Host/Execution decoupling (S5) |
+| **Phase 2** | Multi-endpoint `session_id` isolation & **Hardware M1** | ✅ | Verified live on `esp32-s3-n16r8-kit` (USB flash + LAN HTTP OTA + multi-turn acoustic E2E); aligned WebRTC `/api/offer` with `/ws/device`; added `ConversationSessionLedger` (timeline boundary + session-pinned MiniMax `speech-2.8-turbo` + 16/24 kHz warm WS pool + direct gateway TTS) and `uvicorn websockets-sansio` |
+| **Phase 3** | Duplex Voice Harness (S1 Live → S5 Decoupling) | ✅ | Enabled Ack Gate `live`; added `ToolLatencyAnalyzer` (S1), `Ticker` & `ProgressNarrator` (S2), `TurnJudgeD1` (S3), `OverlapClassifierD2` + PCM16 media-plane ducking/pause/resume (S4), and `ConversationHost` + `FloorManager` wired into `TaskExecutor` (S5) |
 | **Phase 4** | Standalone Desktop Client (Tauri) & UX P1–P3 | ⏳ | Package standalone desktop app (`client/src-tauri/`) with Serve control, ESP32 onboarding/monitoring, and refactored `VoiceOrb` / `LiveCaption` / `SessionDrawer` UI; slim down Model Lab |
 
 ---
@@ -25,11 +25,11 @@ Status legend: ✅ Done · 🚧 In Progress · ⏸ Blocked · ⏳ Planned
 
 | Stage | Content | Depends On | Status |
 |---|---|---|---|
-| **S1** | `turn.trace` per-turn timing ledger; tool latency analyzer; Ack Gate D6 | — | 🚧 Code complete; Ack Gate running in `shadow` mode (B3 lifted, ready for `live`) |
-| **S2** | Ticker silence budget & ETA; Progress Narrator replacing static filler | S1 | ⏳ |
-| **S3** | Turn Judge D1 (end-of-turn classification) | S1 | ⏳ |
-| **S4** | Overlap Classifier D2 & media-plane volume ducking / pause / resume | S3 | ⏳ |
-| **S5** | Conversation Host vs. Execution Track decoupling & Floor Manager | S2, S4 | ⏳ |
+| **S1** | `turn.trace` per-turn timing ledger; tool latency analyzer; Ack Gate D6 | — | ✅ Ack Gate default switched to `live`; `ToolLatencyAnalyzer` wired into `TaskExecutor` |
+| **S2** | Ticker silence budget & ETA; Progress Narrator replacing static filler | S1 | ✅ `Ticker` + `ProgressNarrator` wired into `TaskExecutor` with zero-repetition narration |
+| **S3** | Turn Judge D1 (end-of-turn classification) | S1 | ✅ `TurnJudgeD1` rule + Jev `DecisionSpec` implemented & tested |
+| **S4** | Overlap Classifier D2 & media-plane volume ducking / pause / resume | S3 | ✅ `OverlapClassifierD2` + `PreSynthQueueProcessor` PCM16 ducking/pause/resume implemented & tested |
+| **S5** | Conversation Host vs. Execution Track decoupling & Floor Manager | S2, S4 | ✅ `ConversationHost` (instant busy-task status/ETA/clock replies) + `FloorManager` implemented & wired |
 | **S6** | Speculative pre-warming & decision disagreement feedback loop | S3, S5 | ⏳ |
 
 ### Desktop & Client UX (`docs/spec/voice-ux-optimization-plan.md`)
