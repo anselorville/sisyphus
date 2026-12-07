@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
 
+from loguru import logger
 from pipecat.frames.frames import EndFrame, Frame, TTSAudioRawFrame, TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
@@ -30,9 +32,29 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.tts_service import TTSService
 from pipecat.workers.runner import WorkerRunner
 
+from app.gateway_client import GatewayTtsResult, GatewayUnavailableError, stream_tts_via_gateway
+
 # The rate the media plane's output transport runs at (pipecat's default); the
 # transport resamples anything else, so this only picks what the service targets.
 DEFAULT_OUTPUT_SAMPLE_RATE = PipelineParams().audio_out_sample_rate
+
+
+@dataclass(frozen=True)
+class DirectGatewayTTSConfig:
+    """Parameters for bypassing per-sentence Pipecat mini-pipelines via Rust gateway."""
+
+    gateway_url: str
+    profile: str = "zh-en-mixed"
+    preferred_provider: str | None = None
+    disable_hedge: bool = True
+    model: str | None = None
+    voice: str | None = None
+    speed: float | None = None
+    pitch: int | None = None
+    volume: float | None = None
+    language_boost: str | None = None
+    english_normalization: bool | None = None
+    instructions: str | None = None
 
 
 def _consume_result(task: asyncio.Task) -> None:
@@ -57,18 +79,74 @@ class _AudioCollector(FrameProcessor):
 
 
 class StandaloneTTS:
-    """``run_tts``/``stop`` facade over a ``TTSService`` factory (see module doc)."""
+    """``run_tts``/``stop`` facade over direct Rust gateway streaming or a Pipecat ``TTSService``."""
 
     def __init__(
         self,
         service_factory: Callable[[], TTSService],
         *,
         sample_rate: int = DEFAULT_OUTPUT_SAMPLE_RATE,
+        direct_gateway_resolver: Callable[[], DirectGatewayTTSConfig | None] | None = None,
+        on_gateway_selected: Callable[[GatewayTtsResult], None] | None = None,
     ) -> None:
         self._service_factory = service_factory
         self._sample_rate = sample_rate
+        self._direct_gateway_resolver = direct_gateway_resolver
+        self._on_gateway_selected = on_gateway_selected
+
+    async def _run_direct_gateway(
+        self,
+        cfg: DirectGatewayTTSConfig,
+        text: str,
+        context_id: str,
+    ) -> AsyncIterator[TTSAudioRawFrame]:
+        recorded = False
+        async for pcm_chunk, meta in stream_tts_via_gateway(
+            cfg.gateway_url,
+            text=text,
+            profile=cfg.profile,
+            preferred_provider=cfg.preferred_provider,
+            disable_hedge=cfg.disable_hedge,
+            model=cfg.model,
+            voice=cfg.voice,
+            speed=cfg.speed,
+            pitch=cfg.pitch,
+            volume=cfg.volume,
+            language_boost=cfg.language_boost,
+            english_normalization=cfg.english_normalization,
+            instructions=cfg.instructions,
+            sample_rate=self._sample_rate,
+        ):
+            if not recorded:
+                recorded = True
+                if self._on_gateway_selected is not None:
+                    self._on_gateway_selected(meta)
+            yield TTSAudioRawFrame(
+                audio=pcm_chunk,
+                sample_rate=meta.sample_rate,
+                num_channels=1,
+                context_id=context_id,
+            )
 
     async def run_tts(self, text: str, context_id: str) -> AsyncIterator[TTSAudioRawFrame]:
+        gw_cfg = self._direct_gateway_resolver() if self._direct_gateway_resolver is not None else None
+        if gw_cfg is not None and gw_cfg.gateway_url:
+            yielded_gw = False
+            try:
+                async for frame in self._run_direct_gateway(gw_cfg, text, context_id):
+                    yielded_gw = True
+                    yield frame
+                if yielded_gw:
+                    return
+            except GatewayUnavailableError as exc:
+                logger.debug(f"[standalone-tts] Rust gateway unavailable ({exc}); falling back to Pipecat TTS")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(f"[standalone-tts] Rust gateway stream failed ({exc}); falling back to Pipecat TTS")
+                if yielded_gw:
+                    return
+
         chunk_queue: asyncio.Queue[TTSAudioRawFrame | object] = asyncio.Queue()
         collector = _AudioCollector(chunk_queue)
         worker = PipelineWorker(

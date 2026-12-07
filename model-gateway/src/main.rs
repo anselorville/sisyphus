@@ -18,7 +18,10 @@ use crate::{
         default_providers_path,
     },
     pool::ProviderPoolHealth,
-    providers::minimax_ws::{MiniMaxSlotKey, MiniMaxWsPool},
+    providers::{
+        minimax_ws::{MiniMaxSlotKey, MiniMaxWsPool},
+        tts::resolved_minimax_language_boost,
+    },
     routes::{AppState, build_router},
 };
 
@@ -59,33 +62,42 @@ async fn main() {
                     let policy = &guard.providers_file.routing;
                     if !guard.credentials.minimax_api_key.is_empty() {
                         let model = guard.resolved_model(Capability::Speech, "minimax", None);
-                        let lang_boost = match policy.profile.as_str() {
-                            "zh" => "Chinese",
-                            "en" => "English",
-                            _ => "auto",
+                        let resolved_model = if model.is_empty() {
+                            DEFAULT_MINIMAX_TTS_MODEL.to_string()
+                        } else {
+                            model
                         };
+                        let lang_boost = resolved_minimax_language_boost(&policy.profile, None);
                         Some((
                             policy.warm_pool_size,
-                            MiniMaxSlotKey::new(
-                                guard.credentials.minimax_api_key.clone(),
-                                if model.is_empty() {
-                                    DEFAULT_MINIMAX_TTS_MODEL.to_string()
-                                } else {
-                                    model
-                                },
-                                DEFAULT_MINIMAX_TTS_VOICE.to_string(),
-                                None,
-                                lang_boost.to_string(),
-                                24000,
-                            ),
+                            vec![
+                                MiniMaxSlotKey::new(
+                                    guard.credentials.minimax_api_key.clone(),
+                                    resolved_model.clone(),
+                                    DEFAULT_MINIMAX_TTS_VOICE.to_string(),
+                                    None,
+                                    lang_boost.clone(),
+                                    16000,
+                                ),
+                                MiniMaxSlotKey::new(
+                                    guard.credentials.minimax_api_key.clone(),
+                                    resolved_model,
+                                    DEFAULT_MINIMAX_TTS_VOICE.to_string(),
+                                    None,
+                                    lang_boost,
+                                    24000,
+                                ),
+                            ],
                         ))
                     } else {
                         None
                     }
                 };
-                if let Some((size, key)) = key_opt {
+                if let Some((size, keys)) = key_opt {
                     ws_pool_bg.set_target_warm_size(size).await;
-                    ws_pool_bg.prewarm(key).await;
+                    for key in keys {
+                        ws_pool_bg.prewarm(key).await;
+                    }
                 }
                 tokio::time::sleep(Duration::from_secs(20)).await;
             }

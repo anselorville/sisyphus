@@ -9,7 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
-pub const DEFAULT_MINIMAX_TTS_MODEL: &str = "speech-2.8-hd";
+pub const DEFAULT_MINIMAX_TTS_MODEL: &str = "speech-2.8-turbo";
 pub const DEFAULT_MINIMAX_TTS_VOICE: &str = "male-qn-badao-jingpin";
 pub const DEFAULT_MINIMAX_ASR_MODEL: &str = "asr-1.0";
 pub const DEFAULT_MIMO_TTS_MODEL: &str = "mimo-v2.5-tts";

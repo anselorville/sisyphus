@@ -19,7 +19,7 @@ use crate::{
     pool::ProviderPoolHealth,
     providers::{
         minimax_ws::{MiniMaxSlotKey, MiniMaxWsPool},
-        tts::TtsAttemptRequest,
+        tts::{TtsAttemptRequest, resolved_minimax_language_boost, resolved_tts_voice},
     },
 };
 
@@ -60,9 +60,15 @@ pub struct TtsStreamPayload {
     pub text: String,
     pub profile: Option<String>,
     pub provider: Option<String>,
+    pub preferred_provider: Option<String>,
+    pub disable_hedge: Option<bool>,
     pub model: Option<String>,
     pub voice: Option<String>,
     pub speed: Option<f64>,
+    pub pitch: Option<i32>,
+    pub volume: Option<f64>,
+    pub language_boost: Option<String>,
+    pub english_normalization: Option<bool>,
     pub instructions: Option<String>,
     pub sample_rate: Option<u32>,
 }
@@ -90,6 +96,12 @@ async fn tts_stream_handler(
         .clone()
         .unwrap_or_else(|| policy.profile.clone());
 
+    let preferred = payload
+        .preferred_provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
     let candidates: Vec<(String, String)> = if let Some(explicit) = payload.provider.as_deref().filter(|s| !s.is_empty()) {
         if !cfg.credentials.is_provider_configured(Capability::Speech, explicit) {
             return (
@@ -108,21 +120,51 @@ async fn tts_stream_handler(
             policy,
             Some(&profile),
         );
-        ranked
+        let mut ordered: Vec<(String, String)> = ranked
             .into_iter()
             .map(|r| {
-                let m = cfg.resolved_model(Capability::Speech, &r.provider, None);
+                let model_override = if preferred == Some(r.provider.as_str()) {
+                    payload.model.as_deref()
+                } else {
+                    None
+                };
+                let m = cfg.resolved_model(Capability::Speech, &r.provider, model_override);
                 (r.provider, m)
             })
-            .collect()
+            .collect();
+        if let Some(pref) = preferred {
+            if let Some(pos) = ordered.iter().position(|(p, _)| p == pref) {
+                let item = ordered.remove(pos);
+                ordered.insert(0, item);
+            } else if cfg.credentials.is_provider_configured(Capability::Speech, pref) {
+                let m = cfg.resolved_model(Capability::Speech, pref, payload.model.as_deref());
+                ordered.insert(0, (pref.to_string(), m));
+            }
+        }
+        ordered
+    };
+
+    // Session-pinned TTS disables cross-provider racing by default so a single
+    // conversation never switches voices mid-reply, while still keeping ordered
+    // failover backups if the pinned provider errors out.
+    let hedge_after_ms = match payload.disable_hedge {
+        Some(true) => 0,
+        Some(false) => policy.hedge_after_tts_ms,
+        None if preferred.is_some() => 0,
+        None => policy.hedge_after_tts_ms,
     };
 
     let sample_rate = payload.sample_rate.unwrap_or(24000);
+    let requested_voice = payload.voice.clone();
     let req = TtsAttemptRequest {
         text: payload.text,
         model: String::new(),
         voice: payload.voice,
         speed: payload.speed,
+        pitch: payload.pitch,
+        volume: payload.volume,
+        language_boost: payload.language_boost,
+        english_normalization: payload.english_normalization,
         instructions: payload.instructions,
         profile,
         sample_rate,
@@ -135,7 +177,7 @@ async fn tts_stream_handler(
         &state.http,
         &state.minimax_pool,
         &state.speech_health,
-        policy.hedge_after_tts_ms,
+        hedge_after_ms,
         policy.attempt_timeout_tts_ms,
     )
     .await
@@ -157,6 +199,7 @@ async fn tts_stream_handler(
         }),
     );
 
+    let resolved_voice = resolved_tts_voice(&winner.provider, requested_voice.as_deref());
     let mut headers = HeaderMap::new();
     headers.insert("Content-Type", HeaderValue::from_static("audio/pcm"));
     if let Ok(v) = HeaderValue::from_str(&winner.provider) {
@@ -164,6 +207,11 @@ async fn tts_stream_handler(
     }
     if let Ok(v) = HeaderValue::from_str(&winner.model) {
         headers.insert("X-Gateway-Model", v);
+    }
+    if !resolved_voice.is_empty() {
+        if let Ok(v) = HeaderValue::from_str(&resolved_voice) {
+            headers.insert("X-Gateway-Voice", v);
+        }
     }
     if let Ok(v) = HeaderValue::from_str(&winner.ttfb_ms.to_string()) {
         headers.insert("X-Gateway-TTFB-Ms", v);
@@ -337,29 +385,38 @@ async fn pool_reload_handler(State(state): State<Arc<AppState>>) -> Json<Value> 
             .await;
         if !guard.credentials.minimax_api_key.is_empty() {
             let model = guard.resolved_model(Capability::Speech, "minimax", None);
-            let lang_boost = match policy.profile.as_str() {
-                "zh" => "Chinese",
-                "en" => "English",
-                _ => "auto",
+            let resolved_model = if model.is_empty() {
+                DEFAULT_MINIMAX_TTS_MODEL.to_string()
+            } else {
+                model
             };
-            Some(MiniMaxSlotKey::new(
-                guard.credentials.minimax_api_key.clone(),
-                if model.is_empty() {
-                    DEFAULT_MINIMAX_TTS_MODEL.to_string()
-                } else {
-                    model
-                },
-                DEFAULT_MINIMAX_TTS_VOICE.to_string(),
-                None,
-                lang_boost.to_string(),
-                24000,
-            ))
+            let lang_boost = resolved_minimax_language_boost(&policy.profile, None);
+            Some(vec![
+                MiniMaxSlotKey::new(
+                    guard.credentials.minimax_api_key.clone(),
+                    resolved_model.clone(),
+                    DEFAULT_MINIMAX_TTS_VOICE.to_string(),
+                    None,
+                    lang_boost.clone(),
+                    16000,
+                ),
+                MiniMaxSlotKey::new(
+                    guard.credentials.minimax_api_key.clone(),
+                    resolved_model,
+                    DEFAULT_MINIMAX_TTS_VOICE.to_string(),
+                    None,
+                    lang_boost,
+                    24000,
+                ),
+            ])
         } else {
             None
         }
     };
-    if let Some(k) = warm_key {
-        state.minimax_pool.prewarm(k).await;
+    if let Some(keys) = warm_key {
+        for k in keys {
+            state.minimax_pool.prewarm(k).await;
+        }
     }
     pool_status_handler(State(state)).await
 }
@@ -515,12 +572,13 @@ mod tests {
 
         let ok = client
             .post(format!("{gw}/v1/tts/stream"))
-            .json(&json!({ "text": "你好", "sample_rate": 16000 }))
+            .json(&json!({ "text": "你好", "sample_rate": 16000, "preferred_provider": "mimo", "disable_hedge": true }))
             .send()
             .await
             .unwrap();
         assert_eq!(ok.status(), reqwest::StatusCode::OK);
         assert_eq!(ok.headers().get("X-Gateway-Provider").unwrap(), "mimo");
+        assert_eq!(ok.headers().get("X-Gateway-Voice").unwrap(), "mimo_default");
         assert_eq!(ok.headers().get("X-Gateway-Sample-Rate").unwrap(), "16000");
         assert_eq!(ok.headers().get("X-Gateway-Hedged").unwrap(), "0");
         let bytes = ok.bytes().await.unwrap();

@@ -31,6 +31,7 @@ from app.realtime.media_pipeline import (
     build_pipeline_worker,
 )
 from app.realtime.queueing import priority_for_event
+from app.realtime.session_ledger import SESSION_LEDGER, ConversationSessionLedger
 from app.realtime.speech_queue import SpeechQueue, speech_request_from_directive
 
 router = APIRouter()
@@ -62,6 +63,8 @@ def _create_session_event_sink(
     session_id: str | None = None,
     notify_empty_turn: bool = False,
     empty_turn_grace_s: float = 0.75,
+    session_ledger: ConversationSessionLedger | None = None,
+    endpoint_key_provider=None,
 ):
     """Build an event_sink shared by WebRTC and device WebSocket pipelines."""
     last_final_text = ""
@@ -123,6 +126,16 @@ def _create_session_event_sink(
             last_final_text = text
             last_final_at = now
             logger.info(f"[subtitles] USER -> agent: {text}")
+            if session_ledger is not None and endpoint_key_provider is not None:
+                endpoint_key = endpoint_key_provider()
+                conv_session, rotated = session_ledger.touch_turn(endpoint_key)
+                event.payload["conversation_session_id"] = conv_session.session_id
+                event.payload["session_rotated"] = rotated
+                logger.info(
+                    f"[session-ledger] endpoint={endpoint_key} session={conv_session.session_id} "
+                    f"turn={conv_session.turn_count} rotated={rotated} "
+                    f"pinned_tts={conv_session.pinned_tts_provider or 'auto'}/{conv_session.pinned_tts_voice or 'default'}"
+                )
             if context_provider is not None:
                 with contextlib.suppress(Exception):
                     device_context = context_provider()
@@ -257,6 +270,7 @@ async def run_bot(
         except Exception as exc:
             logger.warning(f"[conn:{conn_id}] desktop context unavailable: {exc}")
 
+    desktop_endpoint_key = lambda: "desktop-webrtc"
     context_task = asyncio.create_task(_resolve_desktop_context())
     event_sink = _create_session_event_sink(
         bridge,
@@ -264,6 +278,8 @@ async def run_bot(
         context_provider=lambda: desktop_context_holder["value"],
         session_id=conn_id,
         notify_empty_turn=(settings.turn_mode == "manual"),
+        session_ledger=SESSION_LEDGER,
+        endpoint_key_provider=desktop_endpoint_key,
     )
 
     speech_queue_holder: list[SpeechQueue] = []
@@ -274,6 +290,8 @@ async def run_bot(
         event_sink=event_sink,
         speech_queue_sink=speech_queue_holder,
         sequence=_BRIDGE_SEQUENCE,
+        session_ledger=SESSION_LEDGER,
+        endpoint_key_provider=desktop_endpoint_key,
     )
     speech_queue = speech_queue_holder[0] if speech_queue_holder else None
     forwarder_task = _start_sidecar_forwarder(
@@ -339,6 +357,10 @@ async def device_ws(websocket: WebSocket) -> None:
     speech_queue_holder: list[SpeechQueue] = []
     transport_holder: list[FastAPIWebsocketTransport] = []
     device_context_holder: dict[str, DeviceContext | None] = {"value": None}
+    endpoint_key_holder: dict[str, str] = {"value": conn_id}
+
+    def _device_endpoint_key() -> str:
+        return endpoint_key_holder["value"]
 
     async def _on_control_message(payload: dict) -> None:
         HUB.record(conn_id, "in", payload)
@@ -349,6 +371,8 @@ async def device_ws(websocket: WebSocket) -> None:
                 val = payload.get(key)
                 if isinstance(val, str) and val.strip():
                     meta_updates[key] = val.strip()
+            if isinstance(meta_updates.get("device_id"), str) and meta_updates["device_id"]:
+                endpoint_key_holder["value"] = f"device:{meta_updates['device_id']}"
             caps = payload.get("capabilities")
             if isinstance(caps, dict):
                 meta_updates["capabilities"] = caps
@@ -409,6 +433,8 @@ async def device_ws(websocket: WebSocket) -> None:
         context_provider=lambda: device_context_holder["value"],
         session_id=conn_id,
         notify_empty_turn=True,
+        session_ledger=SESSION_LEDGER,
+        endpoint_key_provider=_device_endpoint_key,
     )
     worker = build_device_websocket_worker(
         websocket,
@@ -420,6 +446,8 @@ async def device_ws(websocket: WebSocket) -> None:
         transport_sink=transport_holder,
         turn_mode=turn_mode,
         sequence=_BRIDGE_SEQUENCE,
+        session_ledger=SESSION_LEDGER,
+        endpoint_key_provider=_device_endpoint_key,
     )
     speech_queue = speech_queue_holder[0] if speech_queue_holder else None
     forwarder_task = _start_sidecar_forwarder(

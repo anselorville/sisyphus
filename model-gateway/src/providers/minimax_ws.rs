@@ -30,6 +30,9 @@ pub struct MiniMaxSlotKey {
     pub model: String,
     pub voice_id: String,
     pub speed_milli: Option<i64>,
+    pub pitch: Option<i32>,
+    pub volume_milli: Option<i64>,
+    pub english_normalization: Option<bool>,
     pub language_boost: String,
     pub sample_rate: u32,
 }
@@ -48,9 +51,24 @@ impl MiniMaxSlotKey {
             model,
             voice_id,
             speed_milli: speed.map(|s| (s * 1000.0).round() as i64),
+            pitch: None,
+            volume_milli: None,
+            english_normalization: None,
             language_boost,
             sample_rate,
         }
+    }
+
+    pub fn with_voice_options(
+        mut self,
+        pitch: Option<i32>,
+        volume: Option<f64>,
+        english_normalization: Option<bool>,
+    ) -> Self {
+        self.pitch = pitch;
+        self.volume_milli = volume.map(|v| (v * 1000.0).round() as i64);
+        self.english_normalization = english_normalization;
+        self
     }
 }
 
@@ -321,18 +339,30 @@ async fn connect_minimax_slot(key: &MiniMaxSlotKey) -> Result<WsStream, String> 
     if let Some(milli) = key.speed_milli {
         voice_setting.insert("speed".to_string(), json!((milli as f64) / 1000.0));
     }
+    if let Some(pitch) = key.pitch {
+        voice_setting.insert("pitch".to_string(), json!(pitch));
+    }
+    if let Some(vol_milli) = key.volume_milli {
+        voice_setting.insert("vol".to_string(), json!((vol_milli as f64) / 1000.0));
+    }
 
-    let start_payload = json!({
-        "event": "task_start",
-        "model": key.model,
-        "voice_setting": Value::Object(voice_setting),
-        "audio_setting": {
+    let mut start_obj = serde_json::Map::new();
+    start_obj.insert("event".to_string(), json!("task_start"));
+    start_obj.insert("model".to_string(), json!(key.model));
+    start_obj.insert("voice_setting".to_string(), Value::Object(voice_setting));
+    start_obj.insert(
+        "audio_setting".to_string(),
+        json!({
             "sample_rate": key.sample_rate,
             "format": "pcm",
             "channel": 1,
-        },
-        "language_boost": key.language_boost,
-    });
+        }),
+    );
+    start_obj.insert("language_boost".to_string(), json!(key.language_boost));
+    if let Some(en_norm) = key.english_normalization {
+        start_obj.insert("english_normalization".to_string(), json!(en_norm));
+    }
+    let start_payload = Value::Object(start_obj);
     ws.send(Message::Text(start_payload.to_string().into()))
         .await
         .map_err(|e| format!("MiniMax task_start send failed: {e}"))?;

@@ -16,8 +16,11 @@ from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
 from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams, FastAPIWebsocketTransport
 
 from app.config import Settings
+from app.gateway_client import GatewayTtsResult
 from app.latency import build_latency_observer
-from app.providers import build_stt, build_tts
+from app.model_providers import load_model_providers, resolve_routing_policy
+from app.model_settings import load_model_settings, values_for
+from app.providers import build_stt, build_tts, select_engine
 
 from .audio_gate import (
     ClientControlBridgeProcessor,
@@ -27,8 +30,9 @@ from .audio_gate import (
 )
 from .events import EventSequence, RealtimeEvent
 from .pre_synth_queue import PreSynthQueueProcessor
+from .session_ledger import ConversationSessionLedger
 from .speech_queue import SpeechQueue
-from .standalone_tts import StandaloneTTS
+from .standalone_tts import DirectGatewayTTSConfig, StandaloneTTS
 from .transcription import EventSink, SpeechInputProcessor, TranscriptEventProcessor
 from .turn_detection import SEMANTIC_BUFFER_FLUSH_TIMEOUT_SECONDS, SemanticBufferProcessor
 from .voice_activity import VoiceActivityEventProcessor
@@ -55,6 +59,71 @@ def build_auto_vad_analyzer(settings: Settings) -> SileroVADAnalyzer:
     return SileroVADAnalyzer(params=VADParams(stop_secs=settings.turn_end_silence_secs))
 
 
+def _build_direct_gateway_resolver(
+    settings: Settings,
+    *,
+    session_ledger: ConversationSessionLedger | None,
+    endpoint_key_provider: Callable[[], str] | None,
+) -> tuple[Callable[[], DirectGatewayTTSConfig | None], Callable[[GatewayTtsResult], None]]:
+    """Resolve session-pinned Rust gateway TTS params and record the winning voice."""
+
+    def _resolve() -> DirectGatewayTTSConfig | None:
+        if not settings.model_gateway_enabled or not settings.model_gateway_url:
+            return None
+        if select_engine(settings) != "cloud":
+            return None
+        if getattr(settings, "tts_provider", "") == "omlx":
+            return None
+
+        providers = load_model_providers()
+        policy = resolve_routing_policy(settings, providers)
+        cloud_speech = providers.cloud.speech
+        values = values_for("cloud:speech", load_model_settings())
+
+        preferred_provider = cloud_speech.provider or "minimax"
+        model = cloud_speech.model
+        voice = values.get("voice")
+
+        if session_ledger is not None and endpoint_key_provider is not None:
+            endpoint_key = endpoint_key_provider()
+            active = session_ledger.current_session(endpoint_key)
+            if active is not None and active.pinned_tts_provider:
+                preferred_provider = active.pinned_tts_provider
+                if active.pinned_tts_model:
+                    model = active.pinned_tts_model
+                if not voice and active.pinned_tts_voice:
+                    voice = active.pinned_tts_voice
+
+        return DirectGatewayTTSConfig(
+            gateway_url=settings.model_gateway_url,
+            profile=policy.profile,
+            preferred_provider=preferred_provider,
+            disable_hedge=True,
+            model=model,
+            voice=voice,
+            speed=values.get("speed"),
+            pitch=values.get("pitch"),
+            volume=values.get("volume"),
+            language_boost=values.get("language_boost"),
+            english_normalization=values.get("english_normalization"),
+            instructions=values.get("instructions_template"),
+        )
+
+    def _on_selected(meta: GatewayTtsResult) -> None:
+        if session_ledger is None or endpoint_key_provider is None:
+            return
+        if not meta.provider or meta.provider == "unknown":
+            return
+        session_ledger.pin_tts(
+            endpoint_key_provider(),
+            provider=meta.provider,
+            model=meta.model or None,
+            voice=meta.voice or None,
+        )
+
+    return _resolve, _on_selected
+
+
 def build_transport_media_pipeline(
     transport: BaseTransport,
     settings: Settings,
@@ -66,6 +135,8 @@ def build_transport_media_pipeline(
     output_sample_rate: int | None = None,
     mic_close_grace_seconds: float | None = None,
     sequence: EventSequence | None = None,
+    session_ledger: ConversationSessionLedger | None = None,
+    endpoint_key_provider: Callable[[], str] | None = None,
 ) -> tuple[Pipeline, dict[str, object]]:
     """Build the STT -> agent-link -> TTS media plane over any Pipecat transport."""
     stt = build_stt(settings)
@@ -76,14 +147,25 @@ def build_transport_media_pipeline(
     transcript_events = TranscriptEventProcessor(sink, sequence)
     voice_activity = VoiceActivityEventProcessor(sink, sequence)
     speech_queue = speech_queue if speech_queue is not None else SpeechQueue()
+    gw_resolver, gw_on_selected = _build_direct_gateway_resolver(
+        settings,
+        session_ledger=session_ledger,
+        endpoint_key_provider=endpoint_key_provider,
+    )
 
     def _build_standalone_tts() -> StandaloneTTS:
         if output_sample_rate is not None:
             return StandaloneTTS(
                 lambda: build_tts(settings, sample_rate=output_sample_rate),
                 sample_rate=output_sample_rate,
+                direct_gateway_resolver=gw_resolver,
+                on_gateway_selected=gw_on_selected,
             )
-        return StandaloneTTS(lambda: build_tts(settings))
+        return StandaloneTTS(
+            lambda: build_tts(settings),
+            direct_gateway_resolver=gw_resolver,
+            on_gateway_selected=gw_on_selected,
+        )
 
     processors: list[object] = [
         transport.input(),
@@ -144,6 +226,8 @@ def build_media_pipeline(
     speech_queue: SpeechQueue | None = None,
     *,
     sequence: EventSequence | None = None,
+    session_ledger: ConversationSessionLedger | None = None,
+    endpoint_key_provider: Callable[[], str] | None = None,
 ) -> tuple[Pipeline, dict[str, object]]:
     """Build the STT -> agent-link -> TTS media plane for one WebRTC connection."""
     transport = SmallWebRTCTransport(
@@ -157,6 +241,8 @@ def build_media_pipeline(
         event_sink=event_sink,
         speech_queue=speech_queue,
         sequence=sequence,
+        session_ledger=session_ledger,
+        endpoint_key_provider=endpoint_key_provider,
     )
 
 
@@ -172,6 +258,8 @@ def build_device_websocket_pipeline(
     sample_rate: int = 16000,
     packet_bytes: int = 640,
     sequence: EventSequence | None = None,
+    session_ledger: ConversationSessionLedger | None = None,
+    endpoint_key_provider: Callable[[], str] | None = None,
 ) -> tuple[Pipeline, dict[str, object]]:
     """Build the media plane for a hardware device over FastAPI WebSocket."""
     transport = FastAPIWebsocketTransport(
@@ -199,6 +287,8 @@ def build_device_websocket_pipeline(
         output_sample_rate=sample_rate,
         mic_close_grace_seconds=0.02,
         sequence=sequence,
+        session_ledger=session_ledger,
+        endpoint_key_provider=endpoint_key_provider,
     )
 
 
@@ -227,6 +317,8 @@ def build_pipeline_worker(
     *,
     speech_queue_sink: list[SpeechQueue] | None = None,
     sequence: EventSequence | None = None,
+    session_ledger: ConversationSessionLedger | None = None,
+    endpoint_key_provider: Callable[[], str] | None = None,
 ) -> PipelineWorker:
     pipeline, resources = build_media_pipeline(
         webrtc_connection,
@@ -234,6 +326,8 @@ def build_pipeline_worker(
         agent_link,
         event_sink=event_sink,
         sequence=sequence,
+        session_ledger=session_ledger,
+        endpoint_key_provider=endpoint_key_provider,
     )
     return _worker_from_pipeline(
         pipeline,
@@ -254,6 +348,8 @@ def build_device_websocket_worker(
     transport_sink: list[FastAPIWebsocketTransport] | None = None,
     turn_mode: str = "manual",
     sequence: EventSequence | None = None,
+    session_ledger: ConversationSessionLedger | None = None,
+    endpoint_key_provider: Callable[[], str] | None = None,
 ) -> PipelineWorker:
     pipeline, resources = build_device_websocket_pipeline(
         websocket,
@@ -263,6 +359,8 @@ def build_device_websocket_worker(
         event_sink=event_sink,
         turn_mode=turn_mode,
         sequence=sequence,
+        session_ledger=session_ledger,
+        endpoint_key_provider=endpoint_key_provider,
     )
     if transport_sink is not None:
         transport_sink.append(resources["transport"])  # type: ignore[arg-type]

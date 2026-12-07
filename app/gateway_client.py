@@ -25,6 +25,7 @@ class GatewayTtsResult:
     ttfb_ms: int
     hedged: bool
     sample_rate: int
+    voice: str = ""
 
 
 class GatewayUnavailableError(RuntimeError):
@@ -72,9 +73,15 @@ async def stream_tts_via_gateway(
     text: str,
     profile: str = "zh-en-mixed",
     provider: str | None = None,
+    preferred_provider: str | None = None,
+    disable_hedge: bool | None = None,
     model: str | None = None,
     voice: str | None = None,
     speed: float | None = None,
+    pitch: int | None = None,
+    volume: float | None = None,
+    language_boost: str | None = None,
+    english_normalization: bool | None = None,
     instructions: str | None = None,
     sample_rate: int = 24000,
 ) -> AsyncIterator[tuple[bytes, GatewayTtsResult]]:
@@ -89,12 +96,24 @@ async def stream_tts_via_gateway(
     }
     if provider:
         payload["provider"] = provider
+    if preferred_provider:
+        payload["preferred_provider"] = preferred_provider
+    if disable_hedge is not None:
+        payload["disable_hedge"] = disable_hedge
     if model:
         payload["model"] = model
     if voice:
         payload["voice"] = voice
     if speed is not None:
         payload["speed"] = speed
+    if pitch is not None:
+        payload["pitch"] = pitch
+    if volume is not None:
+        payload["volume"] = volume
+    if language_boost:
+        payload["language_boost"] = language_boost
+    if english_normalization is not None:
+        payload["english_normalization"] = english_normalization
     if instructions:
         payload["instructions"] = instructions
 
@@ -111,6 +130,7 @@ async def stream_tts_via_gateway(
                 ttfb_ms=int(resp.headers.get("X-Gateway-TTFB-Ms", "0") or 0),
                 hedged=resp.headers.get("X-Gateway-Hedged") == "1",
                 sample_rate=int(resp.headers.get("X-Gateway-Sample-Rate", str(sample_rate)) or sample_rate),
+                voice=resp.headers.get("X-Gateway-Voice", ""),
             )
             async for chunk in resp.aiter_bytes(chunk_size=4800):
                 if chunk:

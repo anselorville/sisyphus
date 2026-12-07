@@ -411,10 +411,36 @@ export async function createAgentRuntime(options: CreateAgentRuntimeOptions = {}
       onError: (error) => console.log(`[scribe] error: ${error instanceof Error ? error.message : String(error)}`),
     });
 
-    // Session boundary: one WebSocket connection == one session. When the
-    // connection closes, wipe the Scribe board and topic ledger so a fresh
-    // connection starts clean (see onConnectionClose above).
+    // Session boundary: timeline-driven when Python's ConversationSessionLedger
+    // stamps `conversation_session_id` on `voice.transcript.final`. Scribe only
+    // segments topics inside the SAME conversation session; rotating to a new
+    // timeline session clears Scribe's topic ledger and puts execution roles to
+    // sleep so short-term context starts clean (future hook for global memory).
+    // Legacy connections without `conversation_session_id` keep connection-close reset.
+    const EXECUTION_ROLES = ["general", "web", "code", "device", "mail"] as const;
+    let activeConversationSessionId: string | undefined;
+    let usingTimelineSessions = false;
+
+    const resetConversationContext = async (reason: string): Promise<void> => {
+      scribeBoard.reset();
+      infoHub.setTopics([], () => new Date());
+      for (const roleId of EXECUTION_ROLES) {
+        try {
+          await sessionManager.sleep(roleId);
+        } catch {
+          /* role may not have been started */
+        }
+      }
+      console.log(`[scribe] conversation session reset (${reason})`);
+    };
+
     resetSessionForNewConnection = (): void => {
+      if (usingTimelineSessions) {
+        // Brief WebSocket reconnects inside the same timeline session must NOT
+        // wipe the active conversation's Scribe topic ledger or role context.
+        console.log("[scribe] connection closed; preserving timeline session state");
+        return;
+      }
       scribeBoard.reset();
       infoHub.setTopics([], () => new Date());
       console.log("[scribe] session reset (connection closed)");
@@ -430,6 +456,21 @@ export async function createAgentRuntime(options: CreateAgentRuntimeOptions = {}
     const handleInboundEvent = taskExecutor.handleInboundEvent;
     routeInboundEvent = async (event: RealtimeEvent, connectionId: string) => {
       if (event.type === "voice.transcript.final") {
+        const convSessionId =
+          typeof event.payload.conversation_session_id === "string" && event.payload.conversation_session_id.trim()
+            ? event.payload.conversation_session_id.trim()
+            : undefined;
+        const explicitRotate = event.payload.session_rotated === true;
+        if (convSessionId) {
+          usingTimelineSessions = true;
+          const changed =
+            activeConversationSessionId !== undefined &&
+            (convSessionId !== activeConversationSessionId || explicitRotate);
+          if (changed) {
+            await resetConversationContext(`timeline ${activeConversationSessionId} -> ${convSessionId}`);
+          }
+          activeConversationSessionId = convSessionId;
+        }
         const text = typeof event.payload.text === "string" ? event.payload.text : "";
         scribeBoard.append("user", text);
       }

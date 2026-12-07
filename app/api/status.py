@@ -13,6 +13,7 @@ from loguru import logger
 from app.config import Settings, load_settings
 from app.debug_hub import HUB
 from app.gateway_client import fetch_gateway_pool_status
+from app.realtime.session_ledger import SESSION_LEDGER
 from app.providers import (
     select_engine,
     stt_priority_order,
@@ -67,6 +68,7 @@ async def list_devices() -> dict[str, Any]:
     return {
         "devices": devices,
         "serve_mode_recommended": len(devices) > 0,
+        "session_ledger": SESSION_LEDGER.snapshot(),
     }
 
 

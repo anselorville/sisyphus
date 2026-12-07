@@ -20,9 +20,36 @@ pub struct TtsAttemptRequest {
     pub model: String,
     pub voice: Option<String>,
     pub speed: Option<f64>,
+    pub pitch: Option<i32>,
+    pub volume: Option<f64>,
+    pub language_boost: Option<String>,
+    pub english_normalization: Option<bool>,
     pub instructions: Option<String>,
     pub profile: String,
     pub sample_rate: u32,
+}
+
+pub fn resolved_minimax_language_boost(profile: &str, explicit: Option<&str>) -> String {
+    if let Some(v) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return v.to_string();
+    }
+    match profile {
+        "zh" | "zh-en-mixed" => "Chinese".to_string(),
+        "en" => "English".to_string(),
+        _ => "auto".to_string(),
+    }
+}
+
+pub fn resolved_tts_voice(provider: &str, explicit_voice: Option<&str>) -> String {
+    if let Some(v) = explicit_voice.map(str::trim).filter(|s| !s.is_empty()) {
+        return v.to_string();
+    }
+    match provider {
+        "minimax" => DEFAULT_MINIMAX_TTS_VOICE.to_string(),
+        "mimo" => DEFAULT_MIMO_TTS_VOICE.to_string(),
+        "cartesia" => DEFAULT_CARTESIA_TTS_VOICE.to_string(),
+        _ => String::new(),
+    }
 }
 
 pub async fn start_tts_stream(
@@ -38,21 +65,17 @@ pub async fn start_tts_stream(
             if api_key.is_empty() {
                 return Err("MINIMAX_API_KEY not configured".to_string());
             }
-            let lang_boost = match req.profile.as_str() {
-                "zh" => "Chinese",
-                "en" => "English",
-                _ => "auto",
-            };
+            let lang_boost =
+                resolved_minimax_language_boost(&req.profile, req.language_boost.as_deref());
             let key = MiniMaxSlotKey::new(
                 api_key.clone(),
                 req.model,
-                req.voice
-                    .filter(|v| !v.is_empty())
-                    .unwrap_or_else(|| DEFAULT_MINIMAX_TTS_VOICE.to_string()),
+                resolved_tts_voice("minimax", req.voice.as_deref()),
                 req.speed,
-                lang_boost.to_string(),
+                lang_boost,
                 req.sample_rate,
-            );
+            )
+            .with_voice_options(req.pitch, req.volume, req.english_normalization);
             Ok(minimax_pool.synthesize_stream(key, req.text).await)
         }
         "mimo" => {

@@ -49,7 +49,7 @@ from pipecat.utils.tracing.service_decorators import traced_tts
 from app.config import Settings
 
 MINIMAX_WS_URL = "wss://api.minimaxi.com/ws/v1/t2a_v2"
-MINIMAX_DEFAULT_TTS_MODEL = "speech-2.8-hd"
+MINIMAX_DEFAULT_TTS_MODEL = "speech-2.8-turbo"
 # The one voice id verified live against this account (carried from the
 # capability manifest). Model Lab's cloud:speech `voice` field overrides it.
 MINIMAX_DEFAULT_VOICE_ID = "male-qn-badao-jingpin"

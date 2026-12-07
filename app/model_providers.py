@@ -112,11 +112,11 @@ ASSEMBLYAI_DEFAULT_MODEL = "universal-3-5-pro"
 # flash first: it's the low-latency voice choice.
 DEEPSEEK_DEFAULT_MODEL = "deepseek-flash"
 DEEPSEEK_TEXT_MODELS: tuple[str, ...] = ("deepseek-flash", "deepseek-v4-pro")
-# MiniMax T2A WebSocket TTS (app/minimax_tts_services.py). "speech-2.8-hd"
-# is the capability-manifest model verified live; turbo is its faster
-# sibling, selectable but unverified from this account.
-MINIMAX_DEFAULT_TTS_MODEL = "speech-2.8-hd"
-MINIMAX_TTS_MODELS: tuple[str, ...] = ("speech-2.8-hd", "speech-2.8-turbo")
+# MiniMax T2A WebSocket TTS (app/minimax_tts_services.py). Both "speech-2.8-turbo"
+# and "speech-2.8-hd" are verified live on this account; turbo is the default
+# low-latency voice model (~180ms warm WS TTFB).
+MINIMAX_DEFAULT_TTS_MODEL = "speech-2.8-turbo"
+MINIMAX_TTS_MODELS: tuple[str, ...] = ("speech-2.8-turbo", "speech-2.8-hd")
 
 # Sensible OpenRouter default to surface in the UI per capability, when the
 # user picks "openrouter" as a provider but hasn't chosen a specific model
