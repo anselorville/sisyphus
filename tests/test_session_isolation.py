@@ -260,6 +260,49 @@ class SessionIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(dev_queue.requests[0].replaceable)  # type: ignore[attr-defined]
         self.assertFalse(dev_queue.requests[1].replaceable)  # type: ignore[attr-defined]
 
+    async def test_client_control_bridge_handles_interrupt_for_webrtc_and_device(self) -> None:
+        from pipecat.frames.frames import InputTransportMessageFrame, InterruptionFrame
+        from pipecat.processors.frame_processor import FrameDirection
+
+        from app.realtime.audio_gate import ClientControlBridgeProcessor
+
+        interrupted: list[str] = []
+        pushed: list[object] = []
+
+        async def _on_interrupt() -> None:
+            interrupted.append("user_interrupt")
+
+        proc = ClientControlBridgeProcessor(
+            event_sink=lambda _ev: None,
+            on_interrupt=_on_interrupt,
+        )
+
+        async def _capture_push(frame, direction=FrameDirection.DOWNSTREAM) -> None:
+            pushed.append(frame)
+
+        proc.push_frame = _capture_push  # type: ignore[method-assign]
+        await proc.process_frame(
+            InputTransportMessageFrame(message={"type": "interrupt"}),
+            FrameDirection.DOWNSTREAM,
+        )
+        self.assertEqual(interrupted, ["user_interrupt"])
+        self.assertEqual(len(pushed), 1)
+        self.assertIsInstance(pushed[0], InterruptionFrame)
+
+    def test_webrtc_pipeline_worker_disables_idle_timeout_like_device(self) -> None:
+        from app.realtime.media_pipeline import build_pipeline_worker
+
+        with (
+            patch(
+                "app.realtime.media_pipeline.build_media_pipeline",
+                return_value=(object(), {"speech_queue": object()}),
+            ),
+            patch("app.realtime.media_pipeline._worker_from_pipeline") as mock_worker_from,
+        ):
+            build_pipeline_worker(object(), object())  # type: ignore[arg-type]
+            mock_worker_from.assert_called_once()
+            self.assertIs(mock_worker_from.call_args.kwargs.get("cancel_on_idle_timeout"), False)
+
 
 class DevicesEndpointTests(unittest.TestCase):
     def test_devices_and_status_reflect_active_hardware_terminal(self) -> None:

@@ -115,9 +115,17 @@ def build_transport_media_pipeline(
         # VADProcessor only emits VAD* frames; barge-in needs the user-turn frames.
         processors.insert(2, VadTurnFramesProcessor())
 
-    # Translate client control messages (e.g. UI Allow/Deny clicks) ahead of
-    # MicGateProcessor/VADProcessor in both WebRTC and device WebSocket pipelines.
-    processors.insert(1, ClientControlBridgeProcessor(sink, sequence))
+    # Translate client control messages (e.g. UI Allow/Deny clicks, explicit
+    # interrupt) ahead of MicGateProcessor/VADProcessor in both WebRTC and
+    # device WebSocket pipelines.
+    processors.insert(
+        1,
+        ClientControlBridgeProcessor(
+            sink,
+            sequence,
+            on_interrupt=lambda: speech_queue.cancel_current("user_interrupt"),
+        ),
+    )
 
     return Pipeline(processors), {
         "transport": transport,
@@ -227,7 +235,12 @@ def build_pipeline_worker(
         event_sink=event_sink,
         sequence=sequence,
     )
-    return _worker_from_pipeline(pipeline, resources, speech_queue_sink)
+    return _worker_from_pipeline(
+        pipeline,
+        resources,
+        speech_queue_sink,
+        cancel_on_idle_timeout=False,
+    )
 
 
 def build_device_websocket_worker(

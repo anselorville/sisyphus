@@ -131,7 +131,14 @@ export type VoiceWireEvent =
   | { readonly type: "voice.user.started" | "voice.user.stopped"; readonly timestamp?: string }
   | { readonly type: "voice.agent.started" | "voice.agent.stopped"; readonly timestamp?: string }
   | { readonly type: "voice.transcript.partial"; readonly text?: string; readonly timestamp?: string }
-  | { readonly type: "voice.speech.cancel"; readonly reason?: string; readonly timestamp?: string };
+  | { readonly type: "voice.speech.cancel"; readonly reason?: string; readonly timestamp?: string }
+  | {
+      readonly type: "voice.error";
+      readonly code?: string;
+      readonly message?: string;
+      readonly recoverable?: boolean;
+      readonly timestamp?: string;
+    };
 
 /** Real-time subtitle stream events: user STT in, agent speech out. */
 export interface TranscriptWireEvent {
@@ -145,6 +152,7 @@ export type AgentWireEvent = TaskWireEvent | EcologyWireEvent | ElevationWireEve
 
 /** Outbound control messages this hook can send -- see sendControl() below. */
 export type AgentControlMessage =
+  | { readonly type: "interrupt" }
   | { readonly type: "task.cancel"; readonly task_id: string }
   | { readonly type: "task.steer"; readonly task_id: string; readonly text: string }
   | { readonly type: "task.follow_up"; readonly task_id: string; readonly text: string }
@@ -168,6 +176,7 @@ const AGENT_WIRE_EVENT_TYPES = new Set<string>([
   "voice.agent.started",
   "voice.agent.stopped",
   "voice.speech.cancel",
+  "voice.error",
   "user.transcript",
   "agent.transcript",
 ]);

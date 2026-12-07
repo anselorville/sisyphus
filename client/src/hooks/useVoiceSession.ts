@@ -18,6 +18,8 @@ export interface VoiceSessionState {
   readonly awaitingReply: boolean;
   /** The agent's audio is playing right now. */
   readonly agentSpeaking: boolean;
+  /** Latest recoverable voice/pipeline error message (e.g. stt_empty, sidecar_unavailable). */
+  readonly lastError: string | null;
 }
 
 export const INITIAL_VOICE_SESSION: VoiceSessionState = {
@@ -26,6 +28,7 @@ export const INITIAL_VOICE_SESSION: VoiceSessionState = {
   heardInTurn: false,
   awaitingReply: false,
   agentSpeaking: false,
+  lastError: null,
 };
 
 /** Local actions: the call ended, or a reply never came (see REPLY_TIMEOUT_MS). */
@@ -36,11 +39,11 @@ export type VoiceSessionAction = AgentWireEvent | VoiceSessionLocalAction;
 export function reduceVoiceSession(state: VoiceSessionState, action: VoiceSessionAction): VoiceSessionState {
   switch (action.type) {
     case "voice.user.started":
-      return { ...state, userSpeaking: true, partialText: "", heardInTurn: false, awaitingReply: false };
+      return { ...state, userSpeaking: true, partialText: "", heardInTurn: false, awaitingReply: false, lastError: null };
     case "voice.transcript.partial": {
       const text = action.text?.trim() ?? "";
       if (!text) return state;
-      return { ...state, partialText: text, heardInTurn: true };
+      return { ...state, partialText: text, heardInTurn: true, lastError: null };
     }
     case "voice.user.stopped":
       // A turn with nothing recognized (an accidental mic tap, noise) gets
@@ -59,12 +62,25 @@ export function reduceVoiceSession(state: VoiceSessionState, action: VoiceSessio
         partialText: "",
         heardInTurn: true,
         awaitingReply: !state.agentSpeaking && !state.userSpeaking,
+        lastError: null,
       };
     case "voice.agent.started":
-      return { ...state, agentSpeaking: true, awaitingReply: false };
+      return { ...state, agentSpeaking: true, awaitingReply: false, lastError: null };
     case "voice.agent.stopped":
     case "voice.speech.cancel":
       return state.agentSpeaking ? { ...state, agentSpeaking: false } : state;
+    case "voice.error": {
+      const message = action.message?.trim() || action.code?.trim() || "语音服务异常";
+      return {
+        ...state,
+        userSpeaking: false,
+        partialText: "",
+        heardInTurn: false,
+        awaitingReply: false,
+        agentSpeaking: false,
+        lastError: message,
+      };
+    }
     case "reply.expired":
       return state.awaitingReply ? { ...state, awaitingReply: false } : state;
     case "session.reset":

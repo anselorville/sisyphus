@@ -175,23 +175,33 @@ class TTSOutputGateProcessor(FrameProcessor):
 
 
 class ClientControlBridgeProcessor(FrameProcessor):
-    """Forward client control messages (e.g. elevation.response) into the sidecar event sink."""
+    """Forward client control messages (e.g. elevation.response, interrupt) into the pipeline."""
 
     def __init__(
         self,
         event_sink: EventSink,
         sequence: EventSequence | None = None,
+        *,
+        on_interrupt: Callable[[], Awaitable[None] | None] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
         self._event_sink = event_sink
         self._sequence = sequence if sequence is not None else EventSequence()
+        self._on_interrupt = on_interrupt
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
 
         if isinstance(frame, InputTransportMessageFrame) and isinstance(frame.message, dict):
             msg_type = frame.message.get("type")
+            if msg_type == "interrupt":
+                if self._on_interrupt is not None:
+                    result = self._on_interrupt()
+                    if inspect.isawaitable(result):
+                        await result
+                await self.push_frame(InterruptionFrame(), direction)
+                return
             if msg_type == "elevation.response":
                 request_id = frame.message.get("request_id")
                 allow = frame.message.get("allow")

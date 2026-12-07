@@ -84,7 +84,10 @@ function App() {
     phase,
     working: activeTaskCount > 0,
   });
-  const statusDetail = activeTaskCount > 0 ? `${activeTaskCount} task${activeTaskCount === 1 ? "" : "s"} running` : undefined;
+  const statusDetail =
+    activeTaskCount > 0
+      ? `${activeTaskCount} task${activeTaskCount === 1 ? "" : "s"} running`
+      : (voice.lastError ?? undefined);
 
   return (
     <div className={new URLSearchParams(window.location.search).get("display") === "pi-portrait" ? `${styles.root} ${styles.portraitKiosk}` : styles.root}>

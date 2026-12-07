@@ -78,6 +78,28 @@ describe("reduceVoiceSession", () => {
     expect(run([{ type: "reply.expired" }], waiting).awaitingReply).toBe(false);
   });
 
+  it("clears thinking/speaking and records message on voice.error, then clears on next turn", () => {
+    const thinking = run([
+      { type: "voice.user.started" },
+      { type: "voice.transcript.partial", text: "天气" },
+      { type: "voice.user.stopped" },
+    ]);
+    expect(phase(thinking)).toBe("thinking");
+
+    const errored = run(
+      [{ type: "voice.error", code: "stt_empty", message: "没听清，请再说一次", recoverable: true }],
+      thinking,
+    );
+    expect(phase(errored)).toBe("ready");
+    expect(errored.awaitingReply).toBe(false);
+    expect(errored.agentSpeaking).toBe(false);
+    expect(errored.lastError).toBe("没听清，请再说一次");
+
+    const recovered = run([{ type: "voice.user.started" }], errored);
+    expect(phase(recovered)).toBe("listening");
+    expect(recovered.lastError).toBeNull();
+  });
+
   it("resets everything when the session ends", () => {
     const busy = run([{ type: "voice.user.started" }, { type: "voice.agent.started" }]);
     expect(run([{ type: "session.reset" }], busy)).toEqual(INITIAL_VOICE_SESSION);

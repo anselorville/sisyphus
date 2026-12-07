@@ -240,7 +240,31 @@ async def run_bot(
         webrtc_connection.send_app_message(message)
 
     HUB.open_session(conn_id, "webrtc")
-    event_sink = _create_session_event_sink(bridge, _send_webrtc_message, session_id=conn_id)
+    desktop_context_holder: dict[str, DeviceContext | None] = {"value": None}
+
+    async def _resolve_desktop_context() -> None:
+        try:
+            desktop_context_holder["value"] = await asyncio.to_thread(
+                build_device_context,
+                {"device_id": conn_id, "board": "desktop-webrtc"},
+            )
+            ctx = desktop_context_holder["value"]
+            if ctx is not None:
+                logger.info(
+                    f"[conn:{conn_id}] desktop context: city={ctx.city or 'unknown'} "
+                    f"tz={ctx.timezone or 'local'}"
+                )
+        except Exception as exc:
+            logger.warning(f"[conn:{conn_id}] desktop context unavailable: {exc}")
+
+    context_task = asyncio.create_task(_resolve_desktop_context())
+    event_sink = _create_session_event_sink(
+        bridge,
+        _send_webrtc_message,
+        context_provider=lambda: desktop_context_holder["value"],
+        session_id=conn_id,
+        notify_empty_turn=(settings.turn_mode == "manual"),
+    )
 
     speech_queue_holder: list[SpeechQueue] = []
     worker = build_pipeline_worker(
@@ -264,6 +288,8 @@ async def run_bot(
     async def _on_closed(_connection: SmallWebRTCConnection) -> None:
         logger.info(f"[conn:{conn_id}] Connection closed, cancelling pipeline worker")
         HUB.close_session(conn_id)
+        if not context_task.done():
+            context_task.cancel()
         if forwarder_task is not None:
             forwarder_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
