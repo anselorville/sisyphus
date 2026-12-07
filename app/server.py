@@ -147,7 +147,13 @@ def main() -> None:
     _logger.remove()
     _logger.add(sys.stderr, level=log_level)
     logger.info(f"Starting Sisyphus voice-agent server on {settings.webrtc_host}:{settings.webrtc_port} (log level: {log_level})")
-    uvicorn.run(app, host=settings.webrtc_host, port=settings.webrtc_port, log_level=log_level.lower())
+    uvicorn.run(
+        app,
+        host=settings.webrtc_host,
+        port=settings.webrtc_port,
+        log_level=log_level.lower(),
+        ws="websockets-sansio",
+    )
 
 
 __all__ = [
