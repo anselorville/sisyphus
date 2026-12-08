@@ -15,7 +15,7 @@ Status legend: ✅ Done · 🚧 In Progress · ⏸ Blocked · ⏳ Planned
 | **Phase 1** | Rust gateway consolidation, `server.py` modularization & capability contract | ✅ | Hardened `model-gateway` tests (`hedge.rs`, `routes.rs`, `config.rs`, `pool.rs`); retired broken `edge_tts` across Rust & Python; split `app/server.py` (1,241 → 165 lines) into `app/api/`; added `voice-agent-lab` capability contract + importer; resolved B1 elevation loop |
 | **Phase 2** | Multi-endpoint `session_id` isolation & **Hardware M1** | ✅ | Verified live on `esp32-s3-n16r8-kit` (USB flash + LAN HTTP OTA + multi-turn acoustic E2E); aligned WebRTC `/api/offer` with `/ws/device`; added `ConversationSessionLedger` (timeline boundary + session-pinned MiniMax `speech-2.8-turbo` + 16/24 kHz warm WS pool + direct gateway TTS) and `uvicorn websockets-sansio` |
 | **Phase 3** | Duplex Voice Harness (S1 Live → S5 Decoupling) | ✅ | Enabled Ack Gate `live`; added `ToolLatencyAnalyzer` (S1), `Ticker` & `ProgressNarrator` (S2), `TurnJudgeD1` (S3), `OverlapClassifierD2` + PCM16 media-plane ducking/pause/resume (S4), and `ConversationHost` + `FloorManager` wired into `TaskExecutor` (S5) |
-| **Phase 4** | Standalone Desktop Client (Tauri) & UX P1–P3 | ⏳ | Package standalone desktop app (`client/src-tauri/`) with Serve control, ESP32 onboarding/monitoring, and refactored `VoiceOrb` / `LiveCaption` / `SessionDrawer` UI; slim down Model Lab |
+| **Phase 4** | Standalone Desktop Client (Tauri) & UX P1–P3 | ✅ | Refactored home screen around `VoiceOrb` + `LiveCaption` + collapsible `SessionDrawer` with Serve/Monitor hardware telemetry (`HardwareMonitorCard`), Space/Esc shortcuts, light/dark/system theme toggle (`useTheme`), Simplified Chinese copy, and verified Tauri Rust build |
 
 ---
 
@@ -37,9 +37,9 @@ Status legend: ✅ Done · 🚧 In Progress · ⏸ Blocked · ⏳ Planned
 | Stage | Content | Status | Notes |
 |---|---|---|---|
 | **P0** | Voice event forwarding, `useVoiceSession` state machine, remote audio level | ✅ | Voice events + B1 elevation confirmation wired end-to-end |
-| **P1** | `VoiceOrb`, `LiveCaption`, `SessionDrawer`, remove Connect button / decorative `EcologyPanel` | ⏳ | `AgentHomeScreen` stories updated |
-| **P2** | Talk controls, interrupt button, structured error taxonomy, elevation cards, onboarding, audio cues | ⏳ | Elevation cards depend on B1; interrupt button depends on S4 |
-| **P3** | Copy dictionary, dark mode, semantic tokens, motion & visual regression | ⏳ | Can run alongside P2 |
+| **P1** | `VoiceOrb`, `LiveCaption`, `SessionDrawer`, remove Connect button / decorative `EcologyPanel` | ✅ | Primary screen centered on `VoiceOrb` + `LiveCaption`; `EcologyPanel`/`TaskNestPanel`/`HardwareMonitorCard` folded into `SessionDrawer` |
+| **P2** | Talk controls, interrupt button, structured error taxonomy, elevation cards, onboarding, audio cues | ✅ | `Space` hold-to-talk, `Esc` + Interrupt button (`{"type":"interrupt"}`), `voice.error` handling, elevation confirmation wired |
+| **P3** | Copy dictionary, dark mode, semantic tokens, motion & visual regression | ✅ | Simplified Chinese UI copy (`zh-CN`), `useTheme` light/dark/system toggle over `[data-theme="dark"]` tokens, reduced-motion support |
 | **P4** | Client telemetry & latency overlay | ⏳ | Shares `turn.trace` data from S1 |
 
 ---

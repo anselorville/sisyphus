@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AgentHomeScreen } from "./design-system/components/AgentHomeScreen";
 import { ModelLabScreen } from "./design-system/components/ModelLabScreen";
 import { ModelProviderScreen } from "./design-system/components/ModelProviderScreen";
@@ -11,6 +11,7 @@ import { useAgentTasks } from "./hooks/useAgentTasks";
 import { useEcologyStatus } from "./hooks/useEcologyStatus";
 import { useEngineMode } from "./hooks/useEngineMode";
 import { useHardwareDevices } from "./hooks/useHardwareDevices";
+import { useTheme } from "./hooks/useTheme";
 import { useAudioLevel } from "./hooks/useAudioLevel";
 import { deriveVoicePhase, useVoiceSession, type VoicePhase } from "./hooks/useVoiceSession";
 import styles from "./App.module.css";
@@ -48,6 +49,7 @@ function App() {
   const [screen, setScreen] = useState<Screen>("home");
   const engineMode = useEngineMode(conn.serverAddress, screen === "settings");
   const hardware = useHardwareDevices(conn.serverAddress, screen === "home");
+  const { theme, cycleTheme } = useTheme();
 
   // Called by the connection once per realtime event, in arrival order (see
   // useAgentConnection's onEvent). Fans each event out to the voice, task
@@ -88,8 +90,51 @@ function App() {
   });
   const statusDetail =
     activeTaskCount > 0
-      ? `${activeTaskCount} task${activeTaskCount === 1 ? "" : "s"} running`
+      ? `正在处理 ${activeTaskCount} 件事`
       : (voice.lastError ?? undefined);
+
+  // Desktop keyboard shortcuts (P2): Space hold-to-talk, Esc interrupt.
+  useEffect(() => {
+    if (screen !== "home") return;
+
+    const isEditable = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isEditable(e.target)) return;
+      if (e.code === "Escape" && phase === "speaking") {
+        e.preventDefault();
+        conn.sendControl({ type: "interrupt" });
+        return;
+      }
+      if (e.code === "Space" && !e.repeat) {
+        e.preventDefault();
+        if (conn.connectionState !== "connected") {
+          void conn.connect();
+        } else if (!conn.micOpen) {
+          conn.setMicOpen(true);
+        }
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (isEditable(e.target)) return;
+      if (e.code === "Space" && conn.connectionState === "connected" && conn.micOpen) {
+        e.preventDefault();
+        conn.setMicOpen(false);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, [screen, phase, conn]);
 
   return (
     <div className={new URLSearchParams(window.location.search).get("display") === "pi-portrait" ? `${styles.root} ${styles.portraitKiosk}` : styles.root}>
@@ -100,6 +145,8 @@ function App() {
         onConnect={conn.connect}
         onDisconnect={conn.disconnect}
         onOpenSettings={() => setScreen("settings")}
+        theme={theme}
+        onCycleTheme={cycleTheme}
         micOpen={conn.micOpen}
         onToggleMic={() => conn.setMicOpen(!conn.micOpen)}
         onInterrupt={() => conn.sendControl({ type: "interrupt" })}

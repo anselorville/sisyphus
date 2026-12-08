@@ -6,6 +6,35 @@
   background: var(--ds-color-bg-app);
 }
 
+.topBar {
+  display: flex;
+  align-items: center;
+  background: var(--ds-color-bg-surface);
+  border-bottom: 1px solid var(--ds-color-border);
+}
+
+.statusSlot {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.themeButton {
+  flex: none;
+  margin-right: 10px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--ds-color-border);
+  background: var(--ds-color-bg-surface-muted);
+  color: var(--ds-color-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.themeButton:hover {
+  color: var(--ds-color-text-primary);
+}
+
 /* Scrollable detail region -- task list + transcript + ecology panel.
    Tasks sit on top (non-realtime, compact), the transcript stream fills
    the remaining space (realtime), ecology is pinned to the bottom with a

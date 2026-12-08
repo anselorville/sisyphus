@@ -1,0 +1,65 @@
+.drawer {
+  flex: none;
+  border-radius: 12px;
+  border: 1px solid var(--ds-color-border);
+  background: var(--ds-color-bg-surface-muted);
+  overflow: hidden;
+}
+
+.toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border: none;
+  background: transparent;
+  color: var(--ds-color-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.toggle:hover {
+  background: var(--ds-color-bg-surface);
+}
+
+.summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dotOnline,
+.dotNeutral {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.dotOnline {
+  background: var(--ds-color-secondary);
+}
+
+.dotNeutral {
+  background: var(--ds-color-neutral-500);
+}
+
+.chevron {
+  flex: none;
+  font-size: 11px;
+  color: var(--ds-color-text-secondary);
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 10px 10px;
+}

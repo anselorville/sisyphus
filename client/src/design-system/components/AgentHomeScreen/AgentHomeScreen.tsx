@@ -1,33 +1,36 @@
 import { TalkButton } from "../TalkButton";
 import { AgentStatusStrip, type AgentActivityState } from "../AgentStatusStrip";
-import { TaskNestPanel } from "../TaskNestPanel";
-import { TranscriptPanel, type TranscriptEntry } from "../TranscriptPanel";
-import { EcologyPanel } from "../EcologyPanel";
-import { HardwareMonitorCard } from "../HardwareMonitorCard";
+import { LiveCaption } from "../LiveCaption";
+import { SessionDrawer } from "../SessionDrawer";
+import { VoiceOrb, type VoiceOrbState } from "../VoiceOrb";
+import type { TranscriptEntry } from "../TranscriptPanel";
 import { ElevationDialog, type ElevationRequest } from "../ElevationDialog";
 import type { ConnectionState } from "../../../hooks/useAgentConnection";
 import type { AgentTask } from "../../../hooks/useAgentTasks";
 import type { FoodBand } from "../../../hooks/useEcologyStatus";
 import type { HardwareDeviceEntry, SessionLedgerSnapshot } from "../../../hooks/useHardwareDevices";
+import type { ThemePreference } from "../../../hooks/useTheme";
 import styles from "./AgentHomeScreen.module.css";
 
 export interface AgentHomeScreenProps {
-  // Talk control (mirrors TalkButton's own prop needs -- see that
-  // component, reused here unmodified).
   connectionState: ConnectionState;
-  /** Loudness driving the talk button's glow: the user's mic, or the agent's voice while it speaks. */
+  /** Loudness driving the voice orb / talk button glow: user mic or agent speech. */
   micLevel: number;
-  /** The agent's audio is playing; the talk button glows in the agent's color. */
+  /** The agent's audio is playing; the orb glows in sage green. */
   agentSpeaking?: boolean;
   micOpen: boolean;
   onToggleMic: () => void;
   /** Explicit user interrupt (aligned with hardware /ws/device interrupt). */
   onInterrupt?: () => void;
 
-  // Connection toggle (status strip) -- independent of the mic.
+  // Connection toggle (status strip)
   onConnect: () => void;
   onDisconnect: () => void;
   onOpenSettings?: () => void;
+
+  // Theme toggle (light / dark / system)
+  theme?: ThemePreference;
+  onCycleTheme?: () => void;
 
   // Status strip
   activity: AgentActivityState;
@@ -57,17 +60,41 @@ export interface AgentHomeScreenProps {
   onElevationDeny: (requestId: string) => void;
 }
 
+function deriveOrbState(props: {
+  connectionState: ConnectionState;
+  activity: AgentActivityState;
+  hasElevation: boolean;
+}): VoiceOrbState {
+  if (props.connectionState === "error") return "error";
+  if (props.hasElevation) return "needs-you";
+  if (props.connectionState === "connecting") return "connecting";
+  if (props.connectionState !== "connected") return "offline";
+  switch (props.activity) {
+    case "speaking":
+      return "speaking";
+    case "listening":
+      return "listening";
+    case "thinking":
+      return "thinking";
+    case "working":
+      return "working";
+    case "hibernating":
+      return "hibernating";
+    default:
+      return "ready";
+  }
+}
+
+const THEME_LABELS: Readonly<Record<ThemePreference, string>> = {
+  system: "自动主题",
+  light: "浅色",
+  dark: "深色",
+};
+
 /**
- * The app's actual first/default screen: a real voice-assistant home, not a
- * marketing/landing page. Composes the always-visible status strip, the
- * scrollable task/ecology detail area, the main talk control (fixed in its
- * own footer region so list scrolling or status-text length never resizes
- * or moves it), and the elevation dialog overlay when one is pending.
- *
- * Entirely presentational/prop-driven -- every value here is already
- * derived (activity state, task list, ecology bands) rather than raw
- * realtime events, so Storybook fixtures can drive every state directly
- * without needing a live connection or transport.
+ * Voice-first primary screen (Phase 4 UX P1-P3):
+ * Voice Orb centerpiece + LiveCaption conversational bubbles + collapsible
+ * SessionDrawer (hardware Serve/Monitor, tasks, ecology) + Talk / Interrupt footer.
  */
 export function AgentHomeScreen({
   connectionState,
@@ -76,6 +103,8 @@ export function AgentHomeScreen({
   onConnect,
   onDisconnect,
   onOpenSettings,
+  theme = "system",
+  onCycleTheme,
   micOpen,
   onToggleMic,
   onInterrupt,
@@ -94,27 +123,71 @@ export function AgentHomeScreen({
   onElevationAllow,
   onElevationDeny,
 }: AgentHomeScreenProps) {
+  const orbState = deriveOrbState({
+    connectionState,
+    activity,
+    hasElevation: elevationRequest !== null,
+  });
+  const activeTaskCount = tasks.filter(
+    (t) => t.status === "assigned" || t.status === "running" || t.status === "blocked",
+  ).length;
+
+  const handleOrbAction = () => {
+    if (connectionState !== "connected") {
+      onConnect();
+      return;
+    }
+    if (agentSpeaking && onInterrupt) {
+      onInterrupt();
+      return;
+    }
+    onToggleMic();
+  };
+
   return (
     <div className={styles.screen}>
-      <AgentStatusStrip
-        connectionState={connectionState}
-        activity={activity}
-        detail={statusDetail}
-        ecologyBand={ecology}
-        onConnect={onConnect}
-        onDisconnect={onDisconnect}
-        onOpenSettings={onOpenSettings}
-      />
+      <div className={styles.topBar}>
+        <div className={styles.statusSlot}>
+          <AgentStatusStrip
+            connectionState={connectionState}
+            activity={activity}
+            detail={statusDetail}
+            ecologyBand={ecology}
+            onConnect={onConnect}
+            onDisconnect={onDisconnect}
+            onOpenSettings={onOpenSettings}
+          />
+        </div>
+        {onCycleTheme ? (
+          <button
+            type="button"
+            className={styles.themeButton}
+            onClick={onCycleTheme}
+            title="切换浅色 / 深色 / 跟随系统主题"
+          >
+            {THEME_LABELS[theme]}
+          </button>
+        ) : null}
+      </div>
 
       <main className={styles.content}>
-        <TaskNestPanel tasks={tasks} />
-        <TranscriptPanel entries={transcriptEntries} pendingUserText={pendingUserText} />
-        <HardwareMonitorCard
-          devices={hardwareDevices}
+        <VoiceOrb
+          state={orbState}
+          level={micLevel}
+          activeTaskCount={activeTaskCount}
+          detail={statusDetail}
+          onPrimaryAction={handleOrbAction}
+        />
+        <LiveCaption entries={transcriptEntries} pendingUserText={pendingUserText} />
+        <SessionDrawer
+          tasks={tasks}
+          ecology={ecology}
+          food={food}
+          sidecarConnected={sidecarConnected}
+          hardwareDevices={hardwareDevices}
           serveModeRecommended={serveModeRecommended}
           sessionLedger={sessionLedger}
         />
-        <EcologyPanel ecology={ecology} food={food} sidecarConnected={sidecarConnected} />
       </main>
 
       <footer className={styles.footer}>
@@ -126,16 +199,16 @@ export function AgentHomeScreen({
           micOpen={micOpen}
           onToggleMic={onToggleMic}
         />
-        {agentSpeaking && onInterrupt && (
+        {agentSpeaking && onInterrupt ? (
           <button
             type="button"
             className={styles.interruptButton}
             onClick={onInterrupt}
             aria-label="打断当前播报"
           >
-            打断
+            打断 (Esc)
           </button>
-        )}
+        ) : null}
       </footer>
 
       <ElevationDialog request={elevationRequest} onAllow={onElevationAllow} onDeny={onElevationDeny} />

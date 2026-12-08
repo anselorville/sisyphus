@@ -1,0 +1,210 @@
+.wrapper {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px 6px;
+}
+
+.orb {
+  --orb-level: 0;
+  position: relative;
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  outline: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.orb:focus-visible {
+  box-shadow: 0 0 0 3px var(--ds-color-primary-subtle), 0 0 0 5px var(--ds-color-primary);
+}
+
+.halo {
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+  opacity: 0.28;
+  transform: scale(calc(1 + var(--orb-level) * 0.24));
+  transition: transform 80ms linear, background-color 220ms ease, opacity 220ms ease;
+}
+
+.ring {
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  transition: border-color 220ms ease;
+}
+
+.core {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  transform: scale(calc(1 + var(--orb-level) * 0.1));
+  transition: transform 80ms linear, background-color 220ms ease, box-shadow 220ms ease;
+}
+
+/* States */
+.offline .core {
+  background: var(--ds-color-neutral-200);
+}
+.offline .halo {
+  background: var(--ds-color-neutral-300);
+  opacity: 0.16;
+  animation: breathe 3.6s ease-in-out infinite;
+}
+
+.connecting .core {
+  background: var(--ds-color-accent-subtle);
+}
+.connecting .ring {
+  border-color: var(--ds-color-accent);
+  border-top-color: transparent;
+  animation: spin 1s linear infinite;
+}
+.connecting .halo {
+  background: var(--ds-color-accent);
+}
+
+.ready .core {
+  background: var(--ds-color-bg-surface);
+  border: 2.5px solid var(--ds-color-primary);
+  box-shadow: var(--ds-shadow-sm);
+}
+.ready .halo {
+  background: var(--ds-color-primary);
+  opacity: 0.12;
+}
+
+.listening .core {
+  background: var(--ds-color-primary);
+  box-shadow: var(--ds-shadow-md);
+}
+.listening .halo {
+  background: var(--ds-color-primary);
+  opacity: 0.34;
+}
+
+.thinking .core {
+  background: var(--ds-color-primary-subtle);
+  border: 2px solid var(--ds-color-primary);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+.thinking .ring {
+  border-color: transparent;
+  border-top-color: var(--ds-color-primary);
+  border-right-color: var(--ds-color-primary);
+  animation: spin 1.3s linear infinite;
+}
+.thinking .halo {
+  background: var(--ds-color-primary);
+  opacity: 0.2;
+}
+
+.speaking .core {
+  background: var(--ds-color-secondary);
+  box-shadow: var(--ds-shadow-md);
+}
+.speaking .halo {
+  background: var(--ds-color-secondary);
+  opacity: 0.34;
+}
+
+.working .core {
+  background: var(--ds-color-bg-surface);
+  border: 2.5px solid var(--ds-color-primary);
+}
+.working .ring {
+  border-color: transparent;
+  border-top-color: var(--ds-color-accent);
+  animation: spin 1.8s linear infinite;
+}
+.working .halo {
+  background: var(--ds-color-accent);
+  opacity: 0.18;
+}
+
+.needs-you .core {
+  background: var(--ds-color-accent);
+  box-shadow: var(--ds-shadow-md);
+}
+.needs-you .halo {
+  background: var(--ds-color-accent);
+  opacity: 0.36;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.hibernating .core {
+  background: var(--ds-color-neutral-300);
+}
+.hibernating .halo {
+  background: var(--ds-color-neutral-500);
+  opacity: 0.14;
+  animation: breathe 4.8s ease-in-out infinite;
+}
+
+.error .core {
+  background: var(--ds-color-danger);
+}
+.error .halo {
+  background: var(--ds-color-danger);
+  opacity: 0.22;
+}
+
+.caption {
+  text-align: center;
+  max-width: 340px;
+}
+
+.label {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ds-color-text-primary);
+}
+
+.detail {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--ds-color-text-secondary);
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes breathe {
+  0%, 100% {
+    transform: scale(0.96);
+  }
+  50% {
+    transform: scale(1.06);
+  }
+}
+
+@keyframes pulse {
+  0%, 100% {
+    transform: scale(0.94);
+  }
+  50% {
+    transform: scale(1.04);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .halo,
+  .ring,
+  .core {
+    animation: none !important;
+    transition: none !important;
+  }
+}
