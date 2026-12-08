@@ -153,6 +153,8 @@ def main() -> None:
         port=settings.webrtc_port,
         log_level=log_level.lower(),
         ws="websockets-sansio",
+        ws_per_message_deflate=False,
+        ws_ping_interval=None,
     )
 
 
