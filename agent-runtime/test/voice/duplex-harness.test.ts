@@ -7,6 +7,7 @@ import { TurnJudgeD1, classifyTurnByRule } from "../../src/decision/turn-judge.j
 import { OverlapClassifierD2, classifyOverlapByRule } from "../../src/decision/overlap-classifier.js";
 import { ConversationHost } from "../../src/voice/conversation-host.js";
 import { FloorManager } from "../../src/voice/floor-manager.js";
+import { normalizeSpokenText } from "../../src/voice/voice-herald.js";
 
 describe("Phase 3 S1-S2: ToolLatencyAnalyzer, Ticker & ProgressNarrator", () => {
   it("computes empirical p50/p90 and remaining ETA per tool", () => {
@@ -147,5 +148,17 @@ describe("Phase 3 S5: ConversationHost & FloorManager", () => {
     floor.submit({ taskId: "t-3", kind: "final", text: "明天转晴。", createdAtMs: 310, taskTopic: "明天天气" });
     expect(floor.next(320)?.text).toBe("上海今天小雨。");
     expect(floor.next(330)?.text).toBe("另外，刚才问的明天天气：明天转晴。");
+  });
+});
+
+describe("VoiceHerald spoken text normalization", () => {
+  it("converts numeric ranges and temperature units into natural Chinese without mangling dates/IDs", () => {
+    expect(normalizeSpokenText("上海今天小雨，气温 8–11℃，北风 2-3级。")).toBe(
+      "上海今天小雨，气温 8到11摄氏度，北风 2到3级。",
+    );
+    expect(normalizeSpokenText("明天 -2~5°C，后天 -3℃。")).toBe("明天 零下2到5摄氏度，后天 零下3摄氏度。");
+    expect(normalizeSpokenText("日期 2026-12-08，模型 speech-2.8-turbo。")).toBe(
+      "日期 2026-12-08，模型 speech-2.8-turbo。",
+    );
   });
 });

@@ -1,0 +1,65 @@
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--ds-color-border);
+  background: var(--ds-color-bg-surface);
+  font-size: 12px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.title {
+  font-weight: 600;
+  color: var(--ds-color-text-primary);
+}
+
+.badgeOnline {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--ds-color-secondary-subtle);
+  color: var(--ds-color-secondary-strong);
+}
+
+.badgeNeutral {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--ds-color-bg-surface-muted);
+  color: var(--ds-color-text-secondary);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--ds-color-text-secondary);
+}
+
+.primary {
+  font-weight: 500;
+  color: var(--ds-color-text-primary);
+}
+
+.secondary {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--ds-color-text-primary);
+}
+
+.meta {
+  font-size: 11px;
+  color: var(--ds-color-text-secondary);
+}

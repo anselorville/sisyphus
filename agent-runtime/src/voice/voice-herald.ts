@@ -206,7 +206,7 @@ export class VoiceHerald {
     if (isForbiddenContent(text)) {
       return null;
     }
-    return { kind, text: text.trim(), taskId };
+    return { kind, text: normalizeSpokenText(text), taskId };
   }
 
   /**
@@ -236,13 +236,13 @@ export class VoiceHerald {
     if (text === undefined || isForbiddenContent(text)) {
       return null;
     }
-    return { kind: "progress", text: text.trim(), taskId: event.task_id };
+    return { kind: "progress", text: normalizeSpokenText(text), taskId: event.task_id };
   }
 
   private acceptCompleted(event: RealtimeEvent): SpeechDirective {
     const summary = readString(event.payload.summary);
     if (summary !== undefined && !isForbiddenContent(summary)) {
-      return { kind: "final", text: summary.trim(), taskId: event.task_id };
+      return { kind: "final", text: normalizeSpokenText(summary), taskId: event.task_id };
     }
     return { kind: "final", text: DEFAULT_COMPLETED_TEXT, taskId: event.task_id };
   }
@@ -250,10 +250,44 @@ export class VoiceHerald {
   private acceptFailed(event: RealtimeEvent): SpeechDirective {
     const reason = readString(event.payload.reason) ?? readString(event.payload.message);
     if (reason !== undefined && !isForbiddenContent(reason)) {
-      return { kind: "error", text: reason.trim(), taskId: event.task_id };
+      return { kind: "error", text: normalizeSpokenText(reason), taskId: event.task_id };
     }
     return { kind: "error", text: DEFAULT_FAILED_TEXT, taskId: event.task_id };
   }
+}
+
+/**
+ * Normalizes written symbols that Chinese TTS engines commonly misread
+ * (e.g. "8–11℃" read as "八十一摄氏度") into natural spoken Chinese while
+ * preserving ISO dates ("2026-12-08") and technical identifiers ("speech-2.8").
+ */
+export function normalizeSpokenText(text: string): string {
+  let out = text.trim();
+  if (!out) return out;
+
+  // En-dash, em-dash, and tilde numeric ranges: "8–11℃", "-2~5度", "9 — 13"
+  out = out.replace(
+    /(?<![\d-])(-?\d+(?:\.\d+)?)\s*[–—~～]\s*(-?\d+(?:\.\d+)?)/g,
+    (_m, a: string, b: string) => `${formatSignedNumber(a)}到${formatSignedNumber(b)}`,
+  );
+
+  // Hyphen numeric ranges explicitly followed by a Chinese unit: "8-11℃", "2-3级"
+  out = out.replace(
+    /(?<![\d.-])(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)(?=\s*(?:℃|°C|度|级|分|秒|米|公里|千米|元|块|小时|天|个|%|％))/gi,
+    "$1到$2",
+  );
+
+  // Negative standalone temperature: "-3℃" / "-3°C" -> "零下3摄氏度"
+  out = out.replace(/(?<![\d.])-(?=\d+(?:\.\d+)?\s*(?:℃|°C|度))/gi, "零下");
+
+  // Temperature unit symbols -> "摄氏度"
+  out = out.replace(/\s*(?:℃|°C)/gi, "摄氏度");
+
+  return out;
+}
+
+function formatSignedNumber(raw: string): string {
+  return raw.startsWith("-") ? `零下${raw.slice(1)}` : raw;
 }
 
 function readString(value: unknown): string | undefined {

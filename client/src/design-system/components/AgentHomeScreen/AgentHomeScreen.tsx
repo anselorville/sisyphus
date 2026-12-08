@@ -3,10 +3,12 @@ import { AgentStatusStrip, type AgentActivityState } from "../AgentStatusStrip";
 import { TaskNestPanel } from "../TaskNestPanel";
 import { TranscriptPanel, type TranscriptEntry } from "../TranscriptPanel";
 import { EcologyPanel } from "../EcologyPanel";
+import { HardwareMonitorCard } from "../HardwareMonitorCard";
 import { ElevationDialog, type ElevationRequest } from "../ElevationDialog";
 import type { ConnectionState } from "../../../hooks/useAgentConnection";
 import type { AgentTask } from "../../../hooks/useAgentTasks";
 import type { FoodBand } from "../../../hooks/useEcologyStatus";
+import type { HardwareDeviceEntry, SessionLedgerSnapshot } from "../../../hooks/useHardwareDevices";
 import styles from "./AgentHomeScreen.module.css";
 
 export interface AgentHomeScreenProps {
@@ -19,6 +21,8 @@ export interface AgentHomeScreenProps {
   agentSpeaking?: boolean;
   micOpen: boolean;
   onToggleMic: () => void;
+  /** Explicit user interrupt (aligned with hardware /ws/device interrupt). */
+  onInterrupt?: () => void;
 
   // Connection toggle (status strip) -- independent of the mic.
   onConnect: () => void;
@@ -41,6 +45,11 @@ export interface AgentHomeScreenProps {
   ecology: FoodBand;
   food: FoodBand;
   sidecarConnected: boolean;
+
+  // Connected hardware terminals & timeline session ledger (Serve/Monitor mode)
+  hardwareDevices?: readonly HardwareDeviceEntry[];
+  serveModeRecommended?: boolean;
+  sessionLedger?: SessionLedgerSnapshot | null;
 
   // Elevation
   elevationRequest: ElevationRequest | null;
@@ -69,6 +78,7 @@ export function AgentHomeScreen({
   onOpenSettings,
   micOpen,
   onToggleMic,
+  onInterrupt,
   activity,
   statusDetail,
   tasks,
@@ -77,6 +87,9 @@ export function AgentHomeScreen({
   ecology,
   food,
   sidecarConnected,
+  hardwareDevices = [],
+  serveModeRecommended = false,
+  sessionLedger = null,
   elevationRequest,
   onElevationAllow,
   onElevationDeny,
@@ -96,6 +109,11 @@ export function AgentHomeScreen({
       <main className={styles.content}>
         <TaskNestPanel tasks={tasks} />
         <TranscriptPanel entries={transcriptEntries} pendingUserText={pendingUserText} />
+        <HardwareMonitorCard
+          devices={hardwareDevices}
+          serveModeRecommended={serveModeRecommended}
+          sessionLedger={sessionLedger}
+        />
         <EcologyPanel ecology={ecology} food={food} sidecarConnected={sidecarConnected} />
       </main>
 
@@ -108,6 +126,16 @@ export function AgentHomeScreen({
           micOpen={micOpen}
           onToggleMic={onToggleMic}
         />
+        {agentSpeaking && onInterrupt && (
+          <button
+            type="button"
+            className={styles.interruptButton}
+            onClick={onInterrupt}
+            aria-label="打断当前播报"
+          >
+            打断
+          </button>
+        )}
       </footer>
 
       <ElevationDialog request={elevationRequest} onAllow={onElevationAllow} onDeny={onElevationDeny} />

@@ -37,9 +37,25 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: var(--ds-space-3);
   padding: var(--ds-space-5) var(--ds-space-4);
   border-top: 1px solid var(--ds-color-border);
   background: var(--ds-color-bg-surface);
+}
+
+.interruptButton {
+  padding: 8px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--ds-color-terracotta-300);
+  background: var(--ds-color-terracotta-50);
+  color: var(--ds-color-terracotta-700);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.interruptButton:hover {
+  background: var(--ds-color-terracotta-100);
 }
 
 /* Keep subtitles and the talk control side by side on small landscape displays. */

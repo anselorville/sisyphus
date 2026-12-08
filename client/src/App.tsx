@@ -10,6 +10,7 @@ import { useAgentConnection, type AgentWireEvent } from "./hooks/useAgentConnect
 import { useAgentTasks } from "./hooks/useAgentTasks";
 import { useEcologyStatus } from "./hooks/useEcologyStatus";
 import { useEngineMode } from "./hooks/useEngineMode";
+import { useHardwareDevices } from "./hooks/useHardwareDevices";
 import { useAudioLevel } from "./hooks/useAudioLevel";
 import { deriveVoicePhase, useVoiceSession, type VoicePhase } from "./hooks/useVoiceSession";
 import styles from "./App.module.css";
@@ -46,6 +47,7 @@ function App() {
   const [transcriptEntries, setTranscriptEntries] = useState<TranscriptEntry[]>([]);
   const [screen, setScreen] = useState<Screen>("home");
   const engineMode = useEngineMode(conn.serverAddress, screen === "settings");
+  const hardware = useHardwareDevices(conn.serverAddress, screen === "home");
 
   // Called by the connection once per realtime event, in arrival order (see
   // useAgentConnection's onEvent). Fans each event out to the voice, task
@@ -100,6 +102,7 @@ function App() {
         onOpenSettings={() => setScreen("settings")}
         micOpen={conn.micOpen}
         onToggleMic={() => conn.setMicOpen(!conn.micOpen)}
+        onInterrupt={() => conn.sendControl({ type: "interrupt" })}
         activity={activity}
         statusDetail={statusDetail}
         tasks={tasksApi.tasks}
@@ -108,6 +111,9 @@ function App() {
         ecology={ecologyApi.ecology}
         food={ecologyApi.food}
         sidecarConnected={ecologyApi.sidecarConnected}
+        hardwareDevices={hardware.devices}
+        serveModeRecommended={hardware.serveModeRecommended}
+        sessionLedger={hardware.sessionLedger}
         elevationRequest={elevationRequest}
         onElevationAllow={(requestId) => {
           conn.sendControl({ type: "elevation.response", request_id: requestId, allow: true });

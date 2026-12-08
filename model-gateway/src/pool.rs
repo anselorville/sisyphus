@@ -128,7 +128,7 @@ pub fn baseline_fitness(cap: Capability, provider: &str, profile: &str) -> Fitne
                 target_latency_ms: 900.0,
             },
             "minimax" => FitnessPrior {
-                mandarin_fit: if is_mandarin_scene { 93.0 } else { 85.0 },
+                mandarin_fit: if is_mandarin_scene { 96.0 } else { 86.0 },
                 efficiency_prior: 92.0,
                 target_latency_ms: 900.0,
             },
