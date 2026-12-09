@@ -28,6 +28,7 @@ from .audio_gate import (
     TTSOutputGateProcessor,
     VadTurnFramesProcessor,
 )
+from .device_wire import PacedDeviceWebsocketTransport
 from .events import EventSequence, RealtimeEvent
 from .pre_synth_queue import PreSynthQueueProcessor
 from .session_ledger import ConversationSessionLedger
@@ -256,13 +257,14 @@ def build_device_websocket_pipeline(
     *,
     turn_mode: str = "manual",
     sample_rate: int = 16000,
-    packet_bytes: int = 640,
+    packet_bytes: int = 1280,
     sequence: EventSequence | None = None,
     session_ledger: ConversationSessionLedger | None = None,
     endpoint_key_provider: Callable[[], str] | None = None,
 ) -> tuple[Pipeline, dict[str, object]]:
     """Build the media plane for a hardware device over FastAPI WebSocket."""
-    transport = FastAPIWebsocketTransport(
+    chunks_10ms = max(2, packet_bytes // max(1, (sample_rate // 100) * 2))
+    transport = PacedDeviceWebsocketTransport(
         websocket=websocket,
         params=FastAPIWebsocketParams(
             audio_in_enabled=True,
@@ -271,7 +273,7 @@ def build_device_websocket_pipeline(
             audio_out_enabled=True,
             audio_out_sample_rate=sample_rate,
             audio_out_channels=1,
-            audio_out_10ms_chunks=2,
+            audio_out_10ms_chunks=chunks_10ms,
             add_wav_header=False,
             fixed_audio_packet_size=packet_bytes,
             serializer=serializer,

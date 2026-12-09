@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import inspect
 import json
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import WebSocket
 from loguru import logger
 from pipecat.frames.frames import (
+    EndFrame,
     Frame,
     InputAudioRawFrame,
     InputTransportMessageFrame,
@@ -18,8 +21,15 @@ from pipecat.frames.frames import (
     OutputAudioRawFrame,
     OutputTransportMessageFrame,
     OutputTransportMessageUrgentFrame,
+    TTSStoppedFrame,
 )
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.serializers.base_serializer import FrameSerializer
+from pipecat.transports.websocket.fastapi import (
+    FastAPIWebsocketOutputTransport,
+    FastAPIWebsocketParams,
+    FastAPIWebsocketTransport,
+)
 
 ControlCallback = Callable[[dict[str, Any]], Awaitable[None] | None]
 
@@ -133,3 +143,131 @@ class DeviceWebSocketSerializer(FrameSerializer):
             return None
 
         return InputTransportMessageFrame(message=payload)
+
+
+class PacedDeviceWebsocketOutputTransport(FastAPIWebsocketOutputTransport):
+    """Drift-free, burst-headroom WebSocket audio output for ESP32 hardware devices.
+
+    Pipecat's stock ``FastAPIWebsocketOutputTransport._write_audio_sleep`` resets
+    ``_next_send_time = now + interval`` whenever ``asyncio.sleep`` overshoots by
+    even 1 ms, causing cumulative ~3-4% slow drift relative to the hardware's
+    16 kHz I2S crystal and starving the device jitter buffer mid-sentence.
+
+    This subclass fixes that by:
+    1. Immediately bursting the first ``burst_seconds`` (default 0.48 s) of each
+       utterance so the ESP32's 128 KB PSRAM ring fills within ~15 ms of LAN time.
+    2. Anchoring subsequent sleep deadlines to the burst's monotonic origin (zero
+       cumulative drift) at ``pacing_ratio`` (default 0.98x), capped at
+       ``max_lead_seconds`` (default 1.2 s) ahead of real time so barge-in stays
+       responsive and the ring never overflows.
+    3. Flushing any remaining even-aligned trailing bytes on ``TTSStoppedFrame``.
+    """
+
+    def __init__(
+        self,
+        transport,
+        client,
+        params: FastAPIWebsocketParams,
+        *,
+        burst_seconds: float = 0.48,
+        pacing_ratio: float = 0.98,
+        max_lead_seconds: float = 1.2,
+        idle_reset_seconds: float = 0.25,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(transport, client, params, **kwargs)
+        self._burst_seconds = max(0.0, burst_seconds)
+        self._pacing_ratio = max(0.5, min(1.0, pacing_ratio))
+        self._max_lead_seconds = max(self._burst_seconds, max_lead_seconds)
+        self._idle_reset_seconds = max(0.05, idle_reset_seconds)
+        self._burst_start_monotonic: float = 0.0
+        self._burst_audio_seconds: float = 0.0
+        self._last_write_monotonic: float = 0.0
+
+    def _reset_pacing(self) -> None:
+        self._burst_start_monotonic = 0.0
+        self._burst_audio_seconds = 0.0
+        self._last_write_monotonic = 0.0
+
+    async def _flush_audio_tail(self) -> None:
+        if not self._audio_send_buffer:
+            return
+        even_len = len(self._audio_send_buffer) & ~1
+        if even_len > 0 and self._client.is_connected and not self._client.is_closing:
+            tail = bytes(self._audio_send_buffer[:even_len])
+            del self._audio_send_buffer[:even_len]
+            await self._client.send(tail)
+        self._audio_send_buffer.clear()
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        if isinstance(frame, InterruptionFrame):
+            self._reset_pacing()
+        elif isinstance(frame, (TTSStoppedFrame, EndFrame)):
+            await self._flush_audio_tail()
+            self._reset_pacing()
+        await super().process_frame(frame, direction)
+
+    async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:
+        if self._client.is_closing or not self._client.is_connected:
+            return False
+
+        audio_bytes = frame.audio
+        if not audio_bytes:
+            return True
+
+        out_frame = OutputAudioRawFrame(
+            audio=audio_bytes,
+            sample_rate=self.sample_rate,
+            num_channels=self._params.audio_out_channels,
+        )
+        await self._write_frame(out_frame)
+
+        bytes_per_sec = max(1, self.sample_rate * 2 * self._params.audio_out_channels)
+        chunk_seconds = len(audio_bytes) / bytes_per_sec
+        await self._pace_after_write(chunk_seconds)
+        return True
+
+    async def _pace_after_write(self, chunk_seconds: float) -> None:
+        now = time.monotonic()
+        if (
+            self._burst_start_monotonic == 0.0
+            or (now - self._last_write_monotonic) > self._idle_reset_seconds
+        ):
+            self._burst_start_monotonic = now
+            self._burst_audio_seconds = 0.0
+        self._burst_audio_seconds += chunk_seconds
+        target_elapsed = max(
+            0.0,
+            (self._burst_audio_seconds - self._burst_seconds) * self._pacing_ratio,
+            self._burst_audio_seconds - self._max_lead_seconds,
+        )
+        sleep_duration = (self._burst_start_monotonic + target_elapsed) - now
+        if sleep_duration > 0.0:
+            await asyncio.sleep(sleep_duration)
+        self._last_write_monotonic = time.monotonic()
+
+
+class PacedDeviceWebsocketTransport(FastAPIWebsocketTransport):
+    """FastAPIWebsocketTransport using PacedDeviceWebsocketOutputTransport for /ws/device."""
+
+    def __init__(
+        self,
+        websocket: WebSocket,
+        params: FastAPIWebsocketParams,
+        input_name: str | None = None,
+        output_name: str | None = None,
+        *,
+        burst_seconds: float = 0.48,
+        pacing_ratio: float = 0.98,
+        max_lead_seconds: float = 1.2,
+    ) -> None:
+        super().__init__(websocket, params, input_name=input_name, output_name=output_name)
+        self._output = PacedDeviceWebsocketOutputTransport(
+            self,
+            self._client,
+            self._params,
+            burst_seconds=burst_seconds,
+            pacing_ratio=pacing_ratio,
+            max_lead_seconds=max_lead_seconds,
+            name=self._output_name,
+        )

@@ -132,6 +132,7 @@ export type VoiceWireEvent =
   | { readonly type: "voice.agent.started" | "voice.agent.stopped"; readonly timestamp?: string }
   | { readonly type: "voice.transcript.partial"; readonly text?: string; readonly timestamp?: string }
   | { readonly type: "voice.speech.cancel"; readonly reason?: string; readonly timestamp?: string }
+  | { readonly type: "voice.turn.ignored"; readonly reason?: string; readonly text?: string; readonly timestamp?: string }
   | {
       readonly type: "voice.error";
       readonly code?: string;
@@ -176,6 +177,7 @@ const AGENT_WIRE_EVENT_TYPES = new Set<string>([
   "voice.agent.started",
   "voice.agent.stopped",
   "voice.speech.cancel",
+  "voice.turn.ignored",
   "voice.error",
   "user.transcript",
   "agent.transcript",

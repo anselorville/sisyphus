@@ -100,6 +100,20 @@ describe("reduceVoiceSession", () => {
     expect(recovered.lastError).toBeNull();
   });
 
+  it("clears thinking cleanly without setting an error on voice.turn.ignored", () => {
+    const thinking = run([
+      { type: "voice.user.started" },
+      { type: "user.transcript", text: "嗯。" },
+      { type: "voice.user.stopped" },
+    ]);
+    expect(phase(thinking)).toBe("thinking");
+
+    const cleared = run([{ type: "voice.turn.ignored", reason: "too_short", text: "嗯。" }], thinking);
+    expect(phase(cleared)).toBe("ready");
+    expect(cleared.awaitingReply).toBe(false);
+    expect(cleared.lastError).toBeNull();
+  });
+
   it("resets everything when the session ends", () => {
     const busy = run([{ type: "voice.user.started" }, { type: "voice.agent.started" }]);
     expect(run([{ type: "session.reset" }], busy)).toEqual(INITIAL_VOICE_SESSION);

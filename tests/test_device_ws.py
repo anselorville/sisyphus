@@ -304,6 +304,103 @@ class DeviceWebSocketEndpointTests(unittest.TestCase):
                 self.assertEqual(received_bin, 4)
                 self.assertEqual(overlap_state["max_concurrent"], 1)
 
+    def test_paced_device_output_bursts_headroom_and_flushes_tail(self) -> None:
+        from unittest.mock import MagicMock
+
+        from pipecat.frames.frames import OutputAudioRawFrame, StartFrame, TTSStoppedFrame
+        from pipecat.processors.frame_processor import FrameDirection
+        from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams
+        from app.realtime.device_wire import DeviceWebSocketSerializer, PacedDeviceWebsocketOutputTransport
+
+        sent: list[bytes] = []
+
+        class _FakeClient:
+            is_closing = False
+            is_connected = True
+
+            async def setup(self, _frame):
+                return None
+
+            async def send(self, data):
+                if isinstance(data, (bytes, bytearray)):
+                    sent.append(bytes(data))
+
+        serializer = DeviceWebSocketSerializer(sample_rate=16000, num_channels=1)
+        params = FastAPIWebsocketParams(
+            audio_out_enabled=True,
+            audio_out_sample_rate=16000,
+            audio_out_channels=1,
+            audio_out_10ms_chunks=4,
+            add_wav_header=False,
+            fixed_audio_packet_size=1280,
+            serializer=serializer,
+        )
+        out = PacedDeviceWebsocketOutputTransport(
+            transport=MagicMock(),
+            client=_FakeClient(),
+            params=params,
+            burst_seconds=0.48,
+            pacing_ratio=0.98,
+            max_lead_seconds=1.2,
+        )
+
+        async def _run() -> float:
+            out._sample_rate = 16000
+            t0 = asyncio.get_running_loop().time()
+            # 12 chunks * 40ms = 480ms initial burst must complete with ~0 sleep
+            for _ in range(12):
+                ok = await out.write_audio_frame(
+                    OutputAudioRawFrame(audio=b"\x01\x02" * 640, sample_rate=16000, num_channels=1)
+                )
+                self.assertTrue(ok)
+            burst_elapsed = asyncio.get_running_loop().time() - t0
+            # Partial trailing 640B chunk sits in buffer until _flush_audio_tail flushes it
+            await out.write_audio_frame(
+                OutputAudioRawFrame(audio=b"\x03\x04" * 320, sample_rate=16000, num_channels=1)
+            )
+            self.assertEqual(len(sent), 12)
+            await out._flush_audio_tail()
+            out._reset_pacing()
+            return burst_elapsed
+
+        burst_elapsed = asyncio.run(_run())
+        self.assertLess(burst_elapsed, 0.15)
+        self.assertEqual(len(sent), 13)
+        self.assertEqual(len(sent[-1]), 640)
+
+    def test_browser_wire_forwards_voice_turn_ignored_and_hub_reaps_duplicate_device(self) -> None:
+        from app.debug_hub import DebugHub
+        from app.realtime.browser_wire import browser_message_for_sidecar_event
+        from app.realtime.events import RealtimeEvent
+
+        ev = RealtimeEvent(
+            event_id="e-1",
+            sequence=1,
+            interaction_id="dev-1",
+            source="swarm",
+            type="voice.turn.ignored",
+            timestamp="2026-12-09T07:50:00Z",
+            payload={"reason": "too_short", "text": "嗯。"},
+        )
+        wire = browser_message_for_sidecar_event(ev)
+        self.assertEqual(
+            wire,
+            {
+                "type": "voice.turn.ignored",
+                "timestamp": "2026-12-09T07:50:00Z",
+                "reason": "too_short",
+                "text": "嗯。",
+            },
+        )
+
+        hub = DebugHub()
+        hub.open_session("dev-old", "device", {"device_id": "aa:bb:cc"})
+        hub.open_session("dev-new", "device", {"device_id": "aa:bb:cc"})
+        closed = hub.close_stale_device_sessions("aa:bb:cc", except_sid="dev-new")
+        self.assertEqual(closed, ["dev-old"])
+        active = hub.active_devices()
+        self.assertEqual([d["session_id"] for d in active], ["dev-new"])
+
 
 if __name__ == "__main__":
     unittest.main()

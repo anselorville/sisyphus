@@ -88,6 +88,29 @@ class DebugHub:
             if sess is not None:
                 sess["meta"].update(updates)
 
+    def close_stale_device_sessions(self, device_id: str, *, except_sid: str) -> list[str]:
+        """Mark older open sessions for the same hardware `device_id` closed on reconnect."""
+        if not device_id:
+            return []
+        closed_ids: list[str] = []
+        now = _now()
+        with self._lock:
+            for sid, sess in self._sessions.items():
+                if (
+                    sid != except_sid
+                    and sess["kind"] == "device"
+                    and sess["closed_at"] is None
+                    and sess["meta"].get("device_id") == device_id
+                ):
+                    sess["closed_at"] = now
+                    sess["close_code"] = 1001
+                    closed_ids.append(sid)
+            if closed_ids:
+                self._forget_old_sessions()
+        for sid in closed_ids:
+            self.record(sid, "sys", {"type": "session.closed", "close_code": 1001, "reason": "replaced_by_reconnect"})
+        return closed_ids
+
     def active_devices(self) -> list[dict[str, Any]]:
         """Return currently connected hardware device sessions with copied metadata."""
         now = _now()

@@ -53,6 +53,7 @@ _ECOLOGY_EVENT_TYPES = frozenset({"ecology.state.changed", "budget.updated"})
 _LIFTED_FIELDS: dict[str, tuple[str, ...]] = {
     "voice.transcript.partial": ("text",),
     "voice.speech.cancel": ("reason",),
+    "voice.turn.ignored": ("reason", "text"),
     "task.created": ("goal",),
     "task.assigned": ("role_id",),
     "task.progress": ("text",),
@@ -93,7 +94,7 @@ def _first_non_empty_str(payload: dict[str, Any], *keys: str) -> str | None:
 
 def browser_message_for_sidecar_event(event: RealtimeEvent) -> dict[str, Any] | None:
     """Browser message for an event from the sidecar, or None if the browser doesn't get it."""
-    if event.type in _TASK_EVENT_TYPES or event.type == "session.topics.updated":
+    if event.type in _TASK_EVENT_TYPES or event.type in ("session.topics.updated", "voice.turn.ignored"):
         return _message(event)
     if event.type in _ECOLOGY_EVENT_TYPES:
         # A band-less ecology update would blank a known-good reading in the UI.

@@ -756,6 +756,123 @@ describe("Scenario: multi-endpoint session isolation (Phase 2)", () => {
 
     expect(eventsOfType(captured, "task.created")).toHaveLength(0);
     expect(echo.promptedTexts).toHaveLength(0);
+    expect(eventsOfType(captured, "voice.turn.ignored")).toHaveLength(2);
+    expect(eventsOfType(captured, "voice.turn.ignored")[0]?.interaction_id).toBe("dev-1");
+
+    await db.close();
+  });
+
+  it("keeps follow-up '可以。' on web role, injects cross-role recent dialogue, and allows 1-char '好。' after a question", async () => {
+    class QuestionAnswerSession extends TestPiSession {
+      readonly promptedTexts: string[] = [];
+      private readonly replies: string[];
+      constructor(replies: string[]) {
+        super();
+        this.replies = replies;
+      }
+      async prompt(text: string): Promise<void> {
+        this.promptedTexts.push(text);
+        const reply = this.replies.shift() ?? "好的。";
+        this.emit(agentStartEvent());
+        await delay(5);
+        this.emit(textDeltaEvent(reply));
+        await delay(5);
+        this.emit(agentEndEvent());
+      }
+    }
+
+    const session = new QuestionAnswerSession([
+      "上海明天阴天，气温6到10摄氏度。要我再说说后天吗？",
+      "后天多云转晴，气温8到13摄氏度。需要看周末吗？",
+      "周末也是晴天。",
+      "刚才我们在聊上海这几天的天气。",
+    ]);
+    const waitUntil = async (pred: () => boolean, timeoutMs = 1500): Promise<void> => {
+      const start = Date.now();
+      while (!pred()) {
+        if (Date.now() - start > timeoutMs) throw new Error("timed out waiting for condition");
+        await delay(10);
+      }
+    };
+    const { db, executor, captured } = await makeHarness(session);
+
+    // Turn 1: weather -> web role, ends with follow-up question
+    await executor.handleInboundEvent(
+      inboundEvent(
+        "voice.transcript.final",
+        { text: "明天天气怎么样？", conversation_session_id: "conv-1" },
+        "dev-1",
+      ),
+      "conn-dev",
+    );
+    await waitUntil(() => eventsOfType(captured, "task.completed").length >= 1);
+    expect(eventsOfType(captured, "task.assigned")[0]?.payload["role_id"]).toBe("web");
+
+    // Turn 2: "可以。" must stay on web role and carry turn 1 context (even across reconnect interaction_id!)
+    await executor.handleInboundEvent(
+      inboundEvent(
+        "voice.transcript.final",
+        { text: "可以。", conversation_session_id: "conv-1" },
+        "dev-2",
+      ),
+      "conn-dev",
+    );
+    await waitUntil(() => eventsOfType(captured, "task.completed").length >= 2);
+    expect(eventsOfType(captured, "task.assigned")[1]?.payload["role_id"]).toBe("web");
+    expect(session.promptedTexts[1]).toContain("[近期对话");
+    expect(session.promptedTexts[1]).toContain("明天天气怎么样？");
+    expect(session.promptedTexts[1]).toContain("要我再说说后天吗？");
+
+    // Turn 3: 1-char "好。" right after a question is accepted and routed to web
+    await executor.handleInboundEvent(
+      inboundEvent(
+        "voice.transcript.final",
+        { text: "好。", conversation_session_id: "conv-1" },
+        "dev-2",
+      ),
+      "conn-dev",
+    );
+    await waitUntil(() => eventsOfType(captured, "task.completed").length >= 3);
+    expect(eventsOfType(captured, "task.assigned")[2]?.payload["role_id"]).toBe("web");
+
+    // Turn 4: 1-char filler "嗯。" is ignored and emits voice.turn.ignored so hardware exits thinking
+    await executor.handleInboundEvent(
+      inboundEvent(
+        "voice.transcript.final",
+        { text: "嗯。", conversation_session_id: "conv-1" },
+        "dev-2",
+      ),
+      "conn-dev",
+    );
+    await delay(50);
+    expect(eventsOfType(captured, "voice.turn.ignored")).toHaveLength(1);
+    expect(eventsOfType(captured, "task.completed")).toHaveLength(3);
+
+    // Turn 5: general question still receives recent web dialogue context
+    await executor.handleInboundEvent(
+      inboundEvent(
+        "voice.transcript.final",
+        { text: "我们刚才聊什么来着？", conversation_session_id: "conv-1" },
+        "dev-2",
+      ),
+      "conn-dev",
+    );
+    await waitUntil(() => eventsOfType(captured, "task.completed").length >= 4);
+    expect(eventsOfType(captured, "task.assigned")[3]?.payload["role_id"]).toBe("general");
+    expect(session.promptedTexts[3]).toContain("后天多云转晴");
+
+    // Timeline rotation clears recent turns
+    executor.resetConversationHistory();
+    await executor.handleInboundEvent(
+      inboundEvent(
+        "voice.transcript.final",
+        { text: "你好马库斯", conversation_session_id: "conv-2" },
+        "dev-2",
+      ),
+      "conn-dev",
+    );
+    await waitUntil(() => eventsOfType(captured, "task.completed").length >= 5);
+    expect(session.promptedTexts[4]).not.toContain("[近期对话");
 
     await db.close();
   });

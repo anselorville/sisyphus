@@ -26,7 +26,7 @@ import type { CapabilityGateway } from "../tools/capability-gateway.js";
 import { EventSequencer } from "../protocol/sequence.js";
 import { DecisionEngine } from "../decision/decision-engine.js";
 import { JevClient } from "../decision/jev-client.js";
-import { TurnDecider, type AnswerKind, type RoleMenuItem } from "../decision/turn-decision.js";
+import { TurnDecider, type AnswerKind, type RecentExchange, type RoleMenuItem } from "../decision/turn-decision.js";
 import { LongTaskFillerScheduler } from "../voice/long-task-filler-scheduler.js";
 import { ToolAckGenerator } from "../voice/tool-ack-generator.js";
 import { planAck, type AckNeed } from "../voice/ack-gate.js";
@@ -40,11 +40,32 @@ const DEFAULT_ACK_GRACE_MS = 700;
 const DEFAULT_GENERAL_ROLE_ID = "general";
 const DEFAULT_FILLER_START_MS = 5_000;
 const DEFAULT_FILLER_INTERVAL_MS = 10_000;
+const MAX_RECENT_TURNS = 6;
+const MAX_RECENT_CONTEXT_CHARS = 1200;
+const SINGLE_CHAR_FOLLOW_UP_WINDOW_MS = 45_000;
+const SINGLE_CHAR_FOLLOW_UP_REPLIES = new Set(["好", "行", "要", "对", "是", "不", "别"]);
+
+interface RecentTurn {
+  readonly roleId: string;
+  readonly userText: string;
+  readonly assistantText: string;
+  readonly endedAtMs: number;
+  readonly askedFollowUp: boolean;
+}
+
+function assistantAskedFollowUp(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (/[？?]$/.test(trimmed)) return true;
+  return /(吗|要不要|需要吗|可以吗|行吗|好吗)[。！!]?$/.test(trimmed);
+}
 
 interface ActiveTaskInfo {
   readonly taskId: string;
   readonly roleId: string;
   readonly interactionId: string;
+  /** Dialogue key (`conversation_session_id` when present, else `interactionId`) scoping short-term turns. */
+  readonly dialogueKey: string;
   /** The request being worked on, so the decision layer can tell a correction from a new request. */
   readonly goal: string;
   /** How soon the turn can be answered, per the ack gate; decides whether and how the receipt ack is spoken. */
@@ -56,6 +77,7 @@ interface ActiveTaskInfo {
 interface QueuedTurn {
   readonly text: string;
   readonly interactionId: string;
+  readonly dialogueKey: string;
   readonly sourceEventId?: string;
   /** The turn's trace, started when the transcript first arrived, so queueing time shows up in it. */
   readonly trace: TurnTrace;
@@ -73,6 +95,8 @@ export interface TaskExecutorOptions {
   readonly hub?: InfoHub;
   /** Called after every terminal task event -- used to poke the Scribe so a completed turn immediately triggers a topic sweep instead of waiting for the 30s timer. */
   readonly onTerminal?: () => void;
+  /** Called when a task completes with a spoken summary so Scribe's TranscriptBoard sees both sides of the conversation. */
+  readonly onAssistantReply?: (summary: string, roleId: string) => void;
   /**
    * Record-only sink for events that are part of the HCI log but are not
    * broadcast to the media plane -- today the `tool.started/completed/failed`
@@ -122,6 +146,7 @@ export class TaskExecutor {
   private readonly capabilityGateway: TaskExecutorOptions["capabilityGateway"];
   private readonly turnDecider: TurnDecider;
   private readonly onTerminal: (() => void) | undefined;
+  private readonly onAssistantReply: ((summary: string, roleId: string) => void) | undefined;
   private readonly ackGraceMs: number;
   private readonly immediateAckSafetyMs: number | undefined;
   private readonly toolAckGenerator: ToolAckGenerator;
@@ -149,6 +174,8 @@ export class TaskExecutor {
    */
   private readonly deviceContextByInteraction = new Map<string, string>();
   private readonly pendingQueue: QueuedTurn[] = [];
+  /** Rolling short-term dialogue turns scoped per conversation_session_id (or interaction_id), shared across all roles in that session. */
+  private readonly recentTurnsBySession = new Map<string, RecentTurn[]>();
 
   constructor(options: TaskExecutorOptions) {
     this.taskNest = options.taskNest;
@@ -160,6 +187,7 @@ export class TaskExecutor {
     this.db = options.db;
     this.hub = options.hub;
     this.onTerminal = options.onTerminal;
+    this.onAssistantReply = options.onAssistantReply;
     this.eventLog = options.eventLog;
     this.confirmation = options.confirmation;
     this.capabilityGateway = options.capabilityGateway;
@@ -171,6 +199,15 @@ export class TaskExecutor {
     this.toolAckGenerator = options.toolAckGenerator ?? new ToolAckGenerator();
     this.fillerStartMs = options.fillerStartMs ?? DEFAULT_FILLER_START_MS;
     this.fillerIntervalMs = options.fillerIntervalMs ?? DEFAULT_FILLER_INTERVAL_MS;
+  }
+
+  /** Clears the short-term rolling dialogue buffer when a new timeline conversation session begins. */
+  resetConversationHistory(dialogueKey?: string): void {
+    if (dialogueKey) {
+      this.recentTurnsBySession.delete(dialogueKey);
+    } else {
+      this.recentTurnsBySession.clear();
+    }
   }
 
   /** Inbound handler for RuntimeWebSocketServer's onInboundEvent seam. */
@@ -203,6 +240,7 @@ export class TaskExecutor {
     if (event.type !== "voice.transcript.final") return;
     this.speechSuppressed = false;
     const interactionId = event.interaction_id ?? connectionId;
+    const dialogueKey = readString(event.payload["conversation_session_id"]) ?? interactionId;
     const deviceContext = event.payload["context"];
     if (deviceContext !== null && typeof deviceContext === "object") {
       const prompt = (deviceContext as Record<string, unknown>)["prompt"];
@@ -216,12 +254,40 @@ export class TaskExecutor {
     // VAD splits at mid-speech pauses are not real requests: answering them
     // produces nonsense turns. Strip whitespace/punctuation before checking length,
     // while still allowing 1-character answers ("好。", "行") when an elevation
-    // confirmation is pending.
+    // confirmation is pending or Marcus just asked a follow-up question.
     const spokenText = text.replace(/[\s\p{P}\p{S}]/gu, "");
     const hasPendingElevation = (this.capabilityGateway?.pendingElevations.length ?? 0) > 0;
-    if (!spokenText || (spokenText.length < 2 && !hasPendingElevation)) return;
+    const sessionTurns = this.recentTurnsBySession.get(dialogueKey);
+    const latestTurn = sessionTurns?.[sessionTurns.length - 1];
+    const allowSingleCharFollowUp = Boolean(
+      spokenText.length === 1 &&
+      SINGLE_CHAR_FOLLOW_UP_REPLIES.has(spokenText) &&
+      latestTurn &&
+      latestTurn.askedFollowUp &&
+      Date.now() - latestTurn.endedAtMs <= SINGLE_CHAR_FOLLOW_UP_WINDOW_MS,
+    );
+    if (!spokenText || (spokenText.length < 2 && !hasPendingElevation && !allowSingleCharFollowUp)) {
+      console.log(`[task-executor] ignoring short/noise transcript "${text.slice(0, 40)}" (event ${event.event_id})`);
+      try {
+        this.server.broadcast(
+          this.buildEvent("voice.turn.ignored", undefined, interactionId, {
+            reason: "too_short",
+            text,
+          }),
+        );
+      } catch {
+        /* server closed */
+      }
+      return;
+    }
     console.log(`[task-executor] inbound transcript "${text.slice(0, 60)}" (event ${event.event_id})`);
-    await this.onVoiceTranscript(text, event.interaction_id ?? connectionId, event.event_id, new TurnTrace({ transcriptAt: event.timestamp }));
+    await this.onVoiceTranscript(
+      text,
+      interactionId,
+      event.event_id,
+      new TurnTrace({ transcriptAt: event.timestamp }),
+      dialogueKey,
+    );
   };
 
   /**
@@ -234,9 +300,11 @@ export class TaskExecutor {
     interactionId: string,
     sourceEventId?: string,
     trace: TurnTrace = new TurnTrace(),
+    dialogueKey: string = interactionId,
   ): Promise<string | undefined> {
     this.activeFillerScheduler?.stop();
     const pending = this.confirmation?.pendingQuestion();
+    const recentContext = this.buildRecentExchange(dialogueKey, Date.now());
     const outcome = await this.turnDecider.decide(
       {
         transcript: text,
@@ -245,6 +313,7 @@ export class TaskExecutor {
           : undefined,
         roles: this.roleMenu(),
         pending,
+        recentContext,
       },
       this.buildRouteState(this.activeTask),
     );
@@ -310,7 +379,7 @@ export class TaskExecutor {
     if (active) {
       console.log(`[task-executor] task ${active.taskId} busy, queuing "${text.slice(0, 40)}" (queue=${this.pendingQueue.length + 1})`);
       trace.mark("queued");
-      this.pendingQueue.push({ text, interactionId, sourceEventId, trace });
+      this.pendingQueue.push({ text, interactionId, dialogueKey, sourceEventId, trace });
       return;
     }
 
@@ -331,7 +400,7 @@ export class TaskExecutor {
 
     trace.set({ role: roleId });
     trace.mark("task_started");
-    this.startTask(task.id, roleId, interactionId, text, outcome.ack ?? "unknown", trace);
+    this.startTask(task.id, roleId, interactionId, dialogueKey, text, outcome.ack ?? "unknown", trace);
     return task.id;
   }
 
@@ -376,8 +445,16 @@ export class TaskExecutor {
     }
   }
 
-  private startTask(taskId: string, roleId: string, interactionId: string, text: string, ack: AckNeed, trace: TurnTrace): void {
-    const taskInfo: ActiveTaskInfo = { taskId, roleId, interactionId, goal: text, ack, trace, cancelled: false };
+  private startTask(
+    taskId: string,
+    roleId: string,
+    interactionId: string,
+    dialogueKey: string,
+    text: string,
+    ack: AckNeed,
+    trace: TurnTrace,
+  ): void {
+    const taskInfo: ActiveTaskInfo = { taskId, roleId, interactionId, dialogueKey, goal: text, ack, trace, cancelled: false };
     this.activeTask = taskInfo;
     console.log(`[task-executor] START task ${taskId} role=${roleId} goal="${text.slice(0, 50)}"`);
 
@@ -404,7 +481,7 @@ export class TaskExecutor {
     const next = this.pendingQueue.shift();
     if (!next) return;
     console.log(`[task-executor] DRAIN queue -> "${next.text.slice(0, 40)}" (remaining=${this.pendingQueue.length})`);
-    void this.onVoiceTranscript(next.text, next.interactionId, next.sourceEventId, next.trace).then(
+    void this.onVoiceTranscript(next.text, next.interactionId, next.sourceEventId, next.trace, next.dialogueKey).then(
       (taskId) => {
         // The turn started no task (e.g. it now reads as "stop"): nothing will
         // reach a terminal state to drain the rest, so move on to the next one.
@@ -583,7 +660,7 @@ export class TaskExecutor {
         }
       });
 
-      const injectedText = await this.buildPromptWithMemories(text, interactionId);
+      const injectedText = await this.buildPromptWithMemories(text, interactionId, taskInfo.dialogueKey);
       trace.mark("prompt_sent");
       await this.sessionManager.prompt(roleId, taskId, injectedText);
       if (taskInfo.cancelled) return;
@@ -593,6 +670,14 @@ export class TaskExecutor {
       if (taskInfo.cancelled) return;
 
       const summary = accumulatedText.trim();
+      if (summary.length > 0) {
+        this.recordRecentTurn(taskInfo.dialogueKey, roleId, text, summary);
+        try {
+          this.onAssistantReply?.(summary, roleId);
+        } catch {
+          /* best-effort Scribe feed */
+        }
+      }
       const payload: Record<string, unknown> = summary.length > 0 ? { summary } : {};
       await this.taskNest.transition(taskId, "completed");
       outcome = "completed";
@@ -621,7 +706,18 @@ export class TaskExecutor {
   /** Aborts the active task and transitions it to cancelled. */
   private async handleCancel(interactionId: string): Promise<void> {
     const taskInfo = this.activeTask;
-    if (!taskInfo) return;
+    if (!taskInfo) {
+      try {
+        this.server.broadcast(
+          this.buildEvent("voice.turn.ignored", undefined, interactionId, {
+            reason: "idle_cancel",
+          }),
+        );
+      } catch {
+        /* server closed */
+      }
+      return;
+    }
 
     this.activeFillerScheduler?.stop();
     taskInfo.cancelled = true;
@@ -737,7 +833,7 @@ export class TaskExecutor {
 
   private buildEvent(
     type: RealtimeEventType,
-    taskId: string,
+    taskId: string | undefined,
     interactionId: string,
     payload: Record<string, unknown>,
   ): RealtimeEvent {
@@ -745,7 +841,7 @@ export class TaskExecutor {
       event_id: randomUUID(),
       sequence: this.nextSequence(),
       interaction_id: interactionId,
-      task_id: taskId,
+      ...(taskId !== undefined ? { task_id: taskId } : {}),
       source: "swarm",
       type,
       timestamp: new Date().toISOString(),
@@ -753,11 +849,62 @@ export class TaskExecutor {
     };
   }
 
-  private async buildPromptWithMemories(text: string, interactionId: string): Promise<string> {
+  private recordRecentTurn(dialogueKey: string, roleId: string, userText: string, assistantText: string): void {
+    const existing = this.recentTurnsBySession.get(dialogueKey) ?? [];
+    existing.push({
+      roleId,
+      userText: userText.trim(),
+      assistantText: assistantText.trim(),
+      endedAtMs: Date.now(),
+      askedFollowUp: assistantAskedFollowUp(assistantText),
+    });
+    this.recentTurnsBySession.set(
+      dialogueKey,
+      existing.length > MAX_RECENT_TURNS ? existing.slice(-MAX_RECENT_TURNS) : existing,
+    );
+  }
+
+  private buildRecentExchange(dialogueKey: string, nowMs: number): RecentExchange | undefined {
+    const turns = this.recentTurnsBySession.get(dialogueKey);
+    const last = turns?.[turns.length - 1];
+    if (!last) return undefined;
+    return {
+      lastRoleId: last.roleId,
+      lastUser: last.userText,
+      lastAssistant: last.assistantText,
+      askedFollowUp: last.askedFollowUp,
+      ageMs: Math.max(0, nowMs - last.endedAtMs),
+    };
+  }
+
+  private formatRecentTurnsBlock(dialogueKey: string): string | undefined {
+    const turns = this.recentTurnsBySession.get(dialogueKey);
+    if (!turns || turns.length === 0) return undefined;
+    const lines: string[] = [];
+    let totalChars = 0;
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      const turn = turns[i];
+      if (!turn) continue;
+      const chunk = `用户：${turn.userText}\n马库斯（${turn.roleId}）：${turn.assistantText}`;
+      if (lines.length > 0 && totalChars + chunk.length > MAX_RECENT_CONTEXT_CHARS) {
+        break;
+      }
+      lines.unshift(chunk);
+      totalChars += chunk.length;
+    }
+    if (lines.length === 0) return undefined;
+    return `[近期对话（同一会话上下文，供跨角色衔接）]\n${lines.join("\n")}`;
+  }
+
+  private async buildPromptWithMemories(text: string, interactionId: string, dialogueKey: string): Promise<string> {
     const context: string[] = [];
     const deviceContextBlock = this.deviceContextByInteraction.get(interactionId);
     if (deviceContextBlock) {
       context.push(deviceContextBlock);
+    }
+    const recentBlock = this.formatRecentTurnsBlock(dialogueKey);
+    if (recentBlock) {
+      context.push(recentBlock);
     }
     if (this.hub) {
       const topicContext = this.hub.buildTopicContext();

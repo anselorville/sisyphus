@@ -35,6 +35,7 @@ export const REALTIME_EVENT_TYPES = [
   "voice.user.stopped",
   "voice.transcript.partial",
   "voice.transcript.final",
+  "voice.turn.ignored",
   "voice.speech.enqueue",
   "voice.speech.cancel",
   "task.created",

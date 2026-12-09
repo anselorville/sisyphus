@@ -69,6 +69,10 @@ export function reduceVoiceSession(state: VoiceSessionState, action: VoiceSessio
     case "voice.agent.stopped":
     case "voice.speech.cancel":
       return state.agentSpeaking ? { ...state, agentSpeaking: false } : state;
+    case "voice.turn.ignored":
+      return state.awaitingReply || state.heardInTurn || state.partialText
+        ? { ...state, awaitingReply: false, heardInTurn: false, partialText: "" }
+        : state;
     case "voice.error": {
       const message = action.message?.trim() || action.code?.trim() || "语音服务异常";
       return {

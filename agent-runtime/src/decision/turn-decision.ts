@@ -49,11 +49,23 @@ export interface PendingQuestion {
   readonly roleId: string;
 }
 
+export interface RecentExchange {
+  /** Specialist or general role that handled the immediately preceding completed turn. */
+  readonly lastRoleId: string;
+  readonly lastUser: string;
+  readonly lastAssistant: string;
+  /** True when the preceding assistant reply ended with a question or follow-up offer. */
+  readonly askedFollowUp: boolean;
+  /** Milliseconds elapsed since the preceding turn completed. */
+  readonly ageMs: number;
+}
+
 export interface TurnInput {
   readonly transcript: string;
   readonly active?: { readonly taskId: string; readonly roleId?: string; readonly goal?: string };
   readonly roles: readonly RoleMenuItem[];
   readonly pending?: PendingQuestion;
+  readonly recentContext?: RecentExchange;
 }
 
 export interface TurnOutcome {
@@ -125,6 +137,41 @@ export function classifyAnswerByRule(transcript: string): AnswerKind {
   return "unclear";
 }
 
+const FOLLOW_UP_CONTINUATION =
+  /^(说说看|详细说说|展开说说|具体说说|再说说|讲讲看|再讲讲|继续|继续说|接着说|再查一下|查一下|看看|看一下|还有吗|还有呢|那.+呢|.+呢|后天呢|明天呢|大后天呢|未来几天呢|然后呢|具体点|详细点|tell me more|go on|continue|what about .+)$/i;
+
+const RECENT_FOLLOW_UP_WINDOW_MS = 90_000;
+
+/**
+ * Keeps short follow-up replies ("可以。", "好的", "那后天呢") on the specialist
+ * role that just spoke/asked a follow-up question instead of falling back to
+ * `general` (which lacks specialist tools and has a separate Pi session).
+ */
+export function routeContinuationToLastRole(
+  route: RouteDecision,
+  recentContext: RecentExchange | undefined,
+): RouteDecision {
+  if (!recentContext) return route;
+  if (route.kind !== "general_worker") return route;
+  if (recentContext.lastRoleId === "general" || recentContext.ageMs > RECENT_FOLLOW_UP_WINDOW_MS) {
+    return route;
+  }
+  const normalized = route.text.trim().replace(/[，。,.!！?？;；\s]+$/g, "");
+  if (!normalized) return route;
+  const isConfirmToOffer = recentContext.askedFollowUp && classifyAnswerByRule(route.text) === "confirm";
+  const isShortContinuation = normalized.length <= 16 && FOLLOW_UP_CONTINUATION.test(normalized);
+  if (!isConfirmToOffer && !isShortContinuation) {
+    return route;
+  }
+  return {
+    kind: "capability_match",
+    text: route.text,
+    roleId: recentContext.lastRoleId,
+    matchedCapability: "conversation_followup",
+    reason: `utterance continues recent turn handled by role "${recentContext.lastRoleId}"`,
+  };
+}
+
 /** An answer that is not "unrelated" belongs to whoever asked, so it goes back to them rather than to a general worker. */
 function routeAnswerToAsker(route: RouteDecision, answer: AnswerKind | undefined, pending: PendingQuestion | undefined): RouteDecision {
   if (!pending || answer === undefined || answer === "unrelated") return route;
@@ -173,6 +220,14 @@ export const turnDecisionSpec: DecisionSpec<TurnInput, TurnOutcome> = {
       user_utterance: input.transcript,
       running_task: input.active ? { handled_by: input.active.roleId ?? "unknown", goal: input.active.goal ?? "" } : null,
       waiting_for_user_answer: input.pending ? { proposed_action: input.pending.summary } : null,
+      recent_exchange: input.recentContext
+        ? {
+            handled_by: input.recentContext.lastRoleId,
+            user_said: input.recentContext.lastUser,
+            marcus_replied: input.recentContext.lastAssistant,
+            asked_follow_up: input.recentContext.askedFollowUp,
+          }
+        : null,
     };
     const questions: Record<string, JevQuestion> = {
       intent: {
@@ -272,7 +327,11 @@ export const turnDecisionSpec: DecisionSpec<TurnInput, TurnOutcome> = {
               };
       }
     }
-    return { value: { route: routeAnswerToAsker(route, answer, input.pending), answer, jevAck: interpretAck(response) }, confidence };
+    const resolvedRoute = routeContinuationToLastRole(
+      routeAnswerToAsker(route, answer, input.pending),
+      input.recentContext,
+    );
+    return { value: { route: resolvedRoute, answer, jevAck: interpretAck(response) }, confidence };
   },
 
   describe(outcome) {
@@ -320,9 +379,14 @@ export class TurnDecider {
       return { route: rule, answer: ruleAnswer };
     }
 
-    const baseline: TurnOutcome = { route: routeAnswerToAsker(rule, ruleAnswer, input.pending), answer: ruleAnswer };
+    const baselineRoute = routeContinuationToLastRole(
+      routeAnswerToAsker(rule, ruleAnswer, input.pending),
+      input.recentContext,
+    );
+    const baseline: TurnOutcome = { route: baselineRoute, answer: ruleAnswer };
     const outcome = await this.engine.decide(turnDecisionSpec, input, baseline);
-    return { ...outcome, ack: this.gateAck(input.transcript, outcome.jevAck) };
+    const finalRoute = routeContinuationToLastRole(outcome.route, input.recentContext);
+    return { ...outcome, route: finalRoute, ack: this.gateAck(input.transcript, outcome.jevAck) };
   }
 
   /** Applies the ack gate's mode to the rule's and Jev's readings, and audits the choice. */

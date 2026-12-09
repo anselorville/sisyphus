@@ -368,6 +368,7 @@ export async function createAgentRuntime(options: CreateAgentRuntimeOptions = {}
     // shifts and publishes a topic ledger to the InfoHub, broadcast as
     // session.topics.updated. TaskExecutor reads hub context for prompts.
     const infoHub = new InfoHub();
+    const scribeBoard = new TranscriptBoard();
     const taskExecutor = new TaskExecutor({
       taskNest,
       reflexRouter,
@@ -379,6 +380,7 @@ export async function createAgentRuntime(options: CreateAgentRuntimeOptions = {}
       db,
       hub: infoHub,
       onTerminal: () => pokeScribe(),
+      onAssistantReply: (summary) => scribeBoard.append("agent", summary),
       eventLog: (event) => eventRecorder.record(event),
       confirmation: mailConfirmation,
       capabilityGateway,
@@ -391,7 +393,6 @@ export async function createAgentRuntime(options: CreateAgentRuntimeOptions = {}
       nextSequence,
     });
 
-    const scribeBoard = new TranscriptBoard();
     const scribe = new Scribe({
       board: scribeBoard,
       sessionManager,
@@ -422,6 +423,7 @@ export async function createAgentRuntime(options: CreateAgentRuntimeOptions = {}
     let usingTimelineSessions = false;
 
     const resetConversationContext = async (reason: string): Promise<void> => {
+      taskExecutor.resetConversationHistory();
       scribeBoard.reset();
       infoHub.setTopics([], () => new Date());
       for (const roleId of EXECUTION_ROLES) {
@@ -441,6 +443,7 @@ export async function createAgentRuntime(options: CreateAgentRuntimeOptions = {}
         console.log("[scribe] connection closed; preserving timeline session state");
         return;
       }
+      taskExecutor.resetConversationHistory();
       scribeBoard.reset();
       infoHub.setTopics([], () => new Date());
       console.log("[scribe] session reset (connection closed)");

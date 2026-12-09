@@ -373,6 +373,14 @@ async def device_ws(websocket: WebSocket) -> None:
                     meta_updates[key] = val.strip()
             if isinstance(meta_updates.get("device_id"), str) and meta_updates["device_id"]:
                 endpoint_key_holder["value"] = f"device:{meta_updates['device_id']}"
+                replaced = HUB.close_stale_device_sessions(
+                    meta_updates["device_id"], except_sid=conn_id
+                )
+                if replaced:
+                    logger.info(
+                        f"[conn:{conn_id}] closed stale duplicate device sessions for "
+                        f"{meta_updates['device_id']}: {replaced}"
+                    )
             caps = payload.get("capabilities")
             if isinstance(caps, dict):
                 meta_updates["capabilities"] = caps
