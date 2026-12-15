@@ -132,7 +132,7 @@ async def stream_tts_via_gateway(
                 sample_rate=int(resp.headers.get("X-Gateway-Sample-Rate", str(sample_rate)) or sample_rate),
                 voice=resp.headers.get("X-Gateway-Voice", ""),
             )
-            async for chunk in resp.aiter_bytes(chunk_size=4800):
+            async for chunk in resp.aiter_bytes(chunk_size=2560):
                 if chunk:
                     yield chunk, meta
     except (httpx.ConnectError, httpx.ConnectTimeout) as exc:

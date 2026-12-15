@@ -339,33 +339,37 @@ class DeviceWebSocketEndpointTests(unittest.TestCase):
             transport=MagicMock(),
             client=_FakeClient(),
             params=params,
-            burst_seconds=0.48,
-            pacing_ratio=0.98,
-            max_lead_seconds=1.2,
+            burst_seconds=0.64,
+            pacing_ratio=0.95,
+            max_lead_seconds=1.5,
         )
 
         async def _run() -> float:
             out._sample_rate = 16000
             t0 = asyncio.get_running_loop().time()
-            # 12 chunks * 40ms = 480ms initial burst must complete with ~0 sleep
-            for _ in range(12):
+            # 16 chunks * 40ms = 640ms initial burst must complete with ~0 sleep
+            for _ in range(16):
                 ok = await out.write_audio_frame(
                     OutputAudioRawFrame(audio=b"\x01\x02" * 640, sample_rate=16000, num_channels=1)
                 )
                 self.assertTrue(ok)
             burst_elapsed = asyncio.get_running_loop().time() - t0
+            # TTSStoppedFrame arriving ahead of MediaSender audio queue must NOT reset pacing
+            saved_origin = out._burst_start_monotonic
+            await out.process_frame(TTSStoppedFrame(), FrameDirection.DOWNSTREAM)
+            self.assertEqual(out._burst_start_monotonic, saved_origin)
             # Partial trailing 640B chunk sits in buffer until _flush_audio_tail flushes it
             await out.write_audio_frame(
                 OutputAudioRawFrame(audio=b"\x03\x04" * 320, sample_rate=16000, num_channels=1)
             )
-            self.assertEqual(len(sent), 12)
+            self.assertEqual(len(sent), 16)
             await out._flush_audio_tail()
             out._reset_pacing()
             return burst_elapsed
 
         burst_elapsed = asyncio.run(_run())
         self.assertLess(burst_elapsed, 0.15)
-        self.assertEqual(len(sent), 13)
+        self.assertEqual(len(sent), 17)
         self.assertEqual(len(sent[-1]), 640)
 
     def test_browser_wire_forwards_voice_turn_ignored_and_hub_reaps_duplicate_device(self) -> None:

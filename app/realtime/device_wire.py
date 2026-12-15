@@ -21,7 +21,6 @@ from pipecat.frames.frames import (
     OutputAudioRawFrame,
     OutputTransportMessageFrame,
     OutputTransportMessageUrgentFrame,
-    TTSStoppedFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.serializers.base_serializer import FrameSerializer
@@ -154,13 +153,16 @@ class PacedDeviceWebsocketOutputTransport(FastAPIWebsocketOutputTransport):
     16 kHz I2S crystal and starving the device jitter buffer mid-sentence.
 
     This subclass fixes that by:
-    1. Immediately bursting the first ``burst_seconds`` (default 0.48 s) of each
-       utterance so the ESP32's 128 KB PSRAM ring fills within ~15 ms of LAN time.
+    1. Immediately bursting the first ``burst_seconds`` (default 0.64 s) of each
+       utterance so the ESP32's 128 KB PSRAM ring fills within ~20 ms of LAN time.
     2. Anchoring subsequent sleep deadlines to the burst's monotonic origin (zero
-       cumulative drift) at ``pacing_ratio`` (default 0.98x), capped at
-       ``max_lead_seconds`` (default 1.2 s) ahead of real time so barge-in stays
-       responsive and the ring never overflows.
-    3. Flushing any remaining even-aligned trailing bytes on ``TTSStoppedFrame``.
+       cumulative drift) at ``pacing_ratio`` (default 0.95x), capped at
+       ``max_lead_seconds`` (default 1.5 s) ahead of real time so Wi-Fi jitter
+       spikes (50-200 ms) stay absorbed while barge-in remains instantaneous.
+    3. Avoiding premature pacing resets when ``TTSStoppedFrame`` arrives at
+       ``process_frame`` ahead of audio still queued inside ``MediaSender``;
+       pacing resets only on ``InterruptionFrame`` / ``EndFrame`` or natural
+       inter-utterance idle gaps (``idle_reset_seconds``).
     """
 
     def __init__(
@@ -169,9 +171,9 @@ class PacedDeviceWebsocketOutputTransport(FastAPIWebsocketOutputTransport):
         client,
         params: FastAPIWebsocketParams,
         *,
-        burst_seconds: float = 0.48,
-        pacing_ratio: float = 0.98,
-        max_lead_seconds: float = 1.2,
+        burst_seconds: float = 0.64,
+        pacing_ratio: float = 0.95,
+        max_lead_seconds: float = 1.5,
         idle_reset_seconds: float = 0.25,
         **kwargs: Any,
     ) -> None:
@@ -202,7 +204,7 @@ class PacedDeviceWebsocketOutputTransport(FastAPIWebsocketOutputTransport):
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         if isinstance(frame, InterruptionFrame):
             self._reset_pacing()
-        elif isinstance(frame, (TTSStoppedFrame, EndFrame)):
+        elif isinstance(frame, EndFrame):
             await self._flush_audio_tail()
             self._reset_pacing()
         await super().process_frame(frame, direction)
@@ -257,9 +259,9 @@ class PacedDeviceWebsocketTransport(FastAPIWebsocketTransport):
         input_name: str | None = None,
         output_name: str | None = None,
         *,
-        burst_seconds: float = 0.48,
-        pacing_ratio: float = 0.98,
-        max_lead_seconds: float = 1.2,
+        burst_seconds: float = 0.64,
+        pacing_ratio: float = 0.95,
+        max_lead_seconds: float = 1.5,
     ) -> None:
         super().__init__(websocket, params, input_name=input_name, output_name=output_name)
         self._output = PacedDeviceWebsocketOutputTransport(
