@@ -47,6 +47,14 @@ def configure_status_router(
     _active_pcs = pcs_map
 
 
+def refresh_runtime_settings() -> tuple[Settings, str]:
+    """Re-read env-backed settings after a runtime config update."""
+    global _startup_settings, _resolved_engine
+    _startup_settings = load_settings()
+    _resolved_engine = select_engine(_startup_settings)
+    return _startup_settings, _resolved_engine
+
+
 @router.get("/api/status")
 async def status() -> dict[str, Any]:
     """Report the media-plane product and resolved speech providers."""

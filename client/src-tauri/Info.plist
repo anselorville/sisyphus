@@ -3,6 +3,8 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Sisyphus Voice Agent needs microphone access to capture your speech.</string>
+  <string>Sisyphus needs microphone access to capture your voice for Marcus.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Sisyphus connects to local services and ESP32 voice hardware on your LAN.</string>
 </dict>
 </plist>

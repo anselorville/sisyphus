@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Sisyphus Voice Agent",
+  "productName": "Sisyphus",
   "version": "0.1.0",
   "identifier": "com.sisyphus.voice-agent",
   "build": {
@@ -12,11 +12,12 @@
   "app": {
     "windows": [
       {
-        "title": "马库斯 · Marcus 语音助手",
-        "width": 480,
-        "height": 800,
-        "minWidth": 360,
-        "minHeight": 560
+        "label": "main",
+        "title": "Sisyphus · Marcus 语音助手",
+        "width": 520,
+        "height": 820,
+        "minWidth": 380,
+        "minHeight": 580
       }
     ],
     "security": {
@@ -25,7 +26,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["app", "dmg"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -34,7 +35,8 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "entitlements": "./Entitlements.plist"
+      "entitlements": "./Entitlements.plist",
+      "minimumSystemVersion": "11.0"
     }
   }
 }

@@ -28,6 +28,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
 
+from app.api.config import configure_config_router, router as config_router
 from app.api.model_lab import (
     _chain_audio_stash,
     _pop_chain_audio,
@@ -127,8 +128,10 @@ configure_status_router(
     pcs_map=pcs_map,
 )
 configure_realtime_router(app)
+configure_config_router(app)
 
 app.include_router(status_router)
+app.include_router(config_router)
 app.include_router(providers_router)
 app.include_router(model_lab_router)
 app.include_router(realtime_router)

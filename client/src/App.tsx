@@ -13,6 +13,7 @@ import { useEngineMode } from "./hooks/useEngineMode";
 import { useHardwareDevices } from "./hooks/useHardwareDevices";
 import { useTheme } from "./hooks/useTheme";
 import { useAudioLevel } from "./hooks/useAudioLevel";
+import { isTauriDesktop } from "./hooks/useAppConfig";
 import { deriveVoicePhase, useVoiceSession, type VoicePhase } from "./hooks/useVoiceSession";
 import styles from "./App.module.css";
 
@@ -92,6 +93,21 @@ function App() {
     activeTaskCount > 0
       ? `正在处理 ${activeTaskCount} 件事`
       : (voice.lastError ?? undefined);
+
+  // Desktop tray integration: listen for native menu "open-settings" event.
+  useEffect(() => {
+    if (!isTauriDesktop()) return;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/event")
+      .then((mod) => mod.listen("sisyphus://open-settings", () => setScreen("settings")))
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => undefined);
+    return () => {
+      unlisten?.();
+    };
+  }, []);
 
   // Desktop keyboard shortcuts (P2): Space hold-to-talk, Esc interrupt.
   useEffect(() => {

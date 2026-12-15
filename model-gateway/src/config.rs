@@ -211,8 +211,38 @@ pub struct EnvCredentials {
 
 impl EnvCredentials {
     pub fn from_env() -> Self {
-        let mimo_api_key = env_str("MIMO_API_KEY");
-        let explicit_mimo_base = env_str("MIMO_BASE_URL");
+        Self::from_lookup(|k| env_str(k))
+    }
+
+    pub fn from_env_with_dotenv(env_path: &Path) -> Self {
+        let mut overrides = HashMap::<String, String>::new();
+        if env_path.is_file()
+            && let Ok(iter) = dotenvy::from_path_iter(env_path)
+        {
+            for item in iter.flatten() {
+                overrides.insert(item.0, item.1);
+            }
+        }
+        Self::from_lookup(|k| {
+            overrides
+                .get(k)
+                .map(|v| v.trim().to_string())
+                .unwrap_or_else(|| env_str(k))
+        })
+    }
+
+    fn from_lookup<F: Fn(&str) -> String>(get: F) -> Self {
+        let parse_csv = |key: &str| -> Vec<String> {
+            get(key)
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect()
+        };
+
+        let mimo_api_key = get("MIMO_API_KEY");
+        let explicit_mimo_base = get("MIMO_BASE_URL");
         let mimo_base_url = if !explicit_mimo_base.is_empty() {
             explicit_mimo_base.trim_end_matches('/').to_string()
         } else if mimo_api_key.trim().starts_with("tp-") {
@@ -222,12 +252,12 @@ impl EnvCredentials {
         };
 
         let cartesia_lang = {
-            let v = env_str("CARTESIA_LANGUAGE");
+            let v = get("CARTESIA_LANGUAGE");
             if v.is_empty() { "zh".to_string() } else { v }
         };
 
         let voice_design = {
-            let v = env_str("VOXCPM2_CUDA_VOICE_DESIGN");
+            let v = get("VOXCPM2_CUDA_VOICE_DESIGN");
             if v.is_empty() {
                 "一位沉稳的男性，声音清晰自然，音色稳定".to_string()
             } else {
@@ -236,7 +266,7 @@ impl EnvCredentials {
         };
 
         let zhipu_asr_url = {
-            let v = env_str("ZHIPU_ASR_URL");
+            let v = get("ZHIPU_ASR_URL");
             if v.is_empty() {
                 "https://open.bigmodel.cn/api/paas/v4/audio/transcriptions".to_string()
             } else {
@@ -244,7 +274,7 @@ impl EnvCredentials {
             }
         };
         let minimax_asr_url = {
-            let v = env_str("MINIMAX_ASR_URL");
+            let v = get("MINIMAX_ASR_URL");
             if v.is_empty() {
                 "https://api.minimax.cn/v1/speech_to_text".to_string()
             } else {
@@ -253,29 +283,29 @@ impl EnvCredentials {
         };
 
         Self {
-            minimax_api_key: env_str("MINIMAX_API_KEY"),
+            minimax_api_key: get("MINIMAX_API_KEY"),
             mimo_api_key,
             mimo_base_url,
-            zhipu_api_key: env_str("GLM_API_KEY"),
+            zhipu_api_key: get("GLM_API_KEY"),
             zhipu_asr_url,
             minimax_asr_url,
-            cartesia_api_key: env_str("CARTESIA_API_KEY"),
+            cartesia_api_key: get("CARTESIA_API_KEY"),
             cartesia_language: cartesia_lang,
-            deepgram_api_key: env_str("DEEPGRAM_API_KEY"),
-            openrouter_api_key: env_str("OPENROUTER_API_KEY"),
-            openrouter_tts_models: parse_csv_env("OPENROUTER_TTS_MODELS"),
-            openrouter_asr_models: parse_csv_env("OPENROUTER_ASR_MODELS"),
-            voxcpm2_cuda_base_url: env_str("VOXCPM2_CUDA_BASE_URL")
+            deepgram_api_key: get("DEEPGRAM_API_KEY"),
+            openrouter_api_key: get("OPENROUTER_API_KEY"),
+            openrouter_tts_models: parse_csv("OPENROUTER_TTS_MODELS"),
+            openrouter_asr_models: parse_csv("OPENROUTER_ASR_MODELS"),
+            voxcpm2_cuda_base_url: get("VOXCPM2_CUDA_BASE_URL")
                 .trim_end_matches('/')
                 .to_string(),
-            voxcpm2_cuda_seed: env_str("VOXCPM2_CUDA_SEED").parse().unwrap_or(42),
-            voxcpm2_cuda_cfg_value: env_str("VOXCPM2_CUDA_CFG_VALUE").parse().unwrap_or(2.0),
-            voxcpm2_cuda_inference_timesteps: env_str("VOXCPM2_CUDA_INFERENCE_TIMESTEPS")
+            voxcpm2_cuda_seed: get("VOXCPM2_CUDA_SEED").parse().unwrap_or(42),
+            voxcpm2_cuda_cfg_value: get("VOXCPM2_CUDA_CFG_VALUE").parse().unwrap_or(2.0),
+            voxcpm2_cuda_inference_timesteps: get("VOXCPM2_CUDA_INFERENCE_TIMESTEPS")
                 .parse()
                 .unwrap_or(5),
             voxcpm2_cuda_voice_design: voice_design,
-            tts_provider_priority: parse_csv_env("TTS_PROVIDER_PRIORITY"),
-            asr_provider_priority: parse_csv_env("ASR_PROVIDER_PRIORITY"),
+            tts_provider_priority: parse_csv("TTS_PROVIDER_PRIORITY"),
+            asr_provider_priority: parse_csv("ASR_PROVIDER_PRIORITY"),
         }
     }
 
@@ -360,6 +390,12 @@ impl GatewayConfig {
         let (file, mtime) = read_providers_file(&self.providers_path);
         self.providers_file = file;
         self.last_mtime = mtime;
+        if let Some(dir) = self.providers_path.parent() {
+            let env_path = dir.join(".env");
+            if env_path.is_file() {
+                self.credentials = EnvCredentials::from_env_with_dotenv(&env_path);
+            }
+        }
     }
 
     pub fn configured_pool(&self, cap: Capability) -> Vec<String> {
@@ -475,16 +511,6 @@ fn read_providers_file(path: &Path) -> (ModelProvidersFile, Option<SystemTime>) 
 
 fn env_str(name: &str) -> String {
     env::var(name).unwrap_or_default().trim().to_string()
-}
-
-fn parse_csv_env(name: &str) -> Vec<String> {
-    env::var(name)
-        .unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .collect()
 }
 
 #[cfg(test)]
