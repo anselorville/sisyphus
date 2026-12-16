@@ -22,6 +22,7 @@ from app.model_providers import load_model_providers, resolve_routing_policy
 from app.model_settings import load_model_settings, values_for
 from app.providers import build_stt, build_tts, select_engine
 
+from .audio_denoise import build_local_denoise_filter
 from .audio_gate import (
     ClientControlBridgeProcessor,
     MicGateProcessor,
@@ -231,9 +232,14 @@ def build_media_pipeline(
     endpoint_key_provider: Callable[[], str] | None = None,
 ) -> tuple[Pipeline, dict[str, object]]:
     """Build the STT -> agent-link -> TTS media plane for one WebRTC connection."""
+    audio_in_filter = build_local_denoise_filter(settings)
     transport = SmallWebRTCTransport(
         webrtc_connection=connection,
-        params=TransportParams(audio_in_enabled=True, audio_out_enabled=True),
+        params=TransportParams(
+            audio_in_enabled=True,
+            audio_out_enabled=True,
+            audio_in_filter=audio_in_filter,
+        ),
     )
     return build_transport_media_pipeline(
         transport,
@@ -264,12 +270,14 @@ def build_device_websocket_pipeline(
 ) -> tuple[Pipeline, dict[str, object]]:
     """Build the media plane for a hardware device over FastAPI WebSocket."""
     chunks_10ms = max(2, packet_bytes // max(1, (sample_rate // 100) * 2))
+    audio_in_filter = build_local_denoise_filter(settings)
     transport = PacedDeviceWebsocketTransport(
         websocket=websocket,
         params=FastAPIWebsocketParams(
             audio_in_enabled=True,
             audio_in_sample_rate=sample_rate,
             audio_in_channels=1,
+            audio_in_filter=audio_in_filter,
             audio_out_enabled=True,
             audio_out_sample_rate=sample_rate,
             audio_out_channels=1,

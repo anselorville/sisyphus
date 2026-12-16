@@ -63,6 +63,7 @@ async def status() -> dict[str, Any]:
         "stt_provider": stt_provider_name(_startup_settings),
         "tts_provider": tts_provider_name(_startup_settings),
         "turn_mode": _startup_settings.turn_mode,
+        "denoise_enabled": _startup_settings.denoise_enabled,
         "gateway_enabled": _startup_settings.model_gateway_enabled,
         "active_devices": len(HUB.active_devices()),
     }

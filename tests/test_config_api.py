@@ -56,11 +56,20 @@ class ConfigApiTests(unittest.TestCase):
         self._env_file.write_text("TURN_MODE=auto\nMINIMAX_API_KEY=mm-secret-9999\n", encoding="utf-8")
         self._saved_env = {
             k: os.environ.get(k)
-            for k in ("TURN_MODE", "ENGINE", "FORCE_OFFLINE", "FORCE_ONLINE", "MINIMAX_API_KEY", "DEEPSEEK_API_KEY")
+            for k in (
+                "TURN_MODE",
+                "ENGINE",
+                "FORCE_OFFLINE",
+                "FORCE_ONLINE",
+                "MINIMAX_API_KEY",
+                "DEEPSEEK_API_KEY",
+                "DENOISE_ENABLED",
+            )
         }
         os.environ["TURN_MODE"] = "auto"
         os.environ["MINIMAX_API_KEY"] = "mm-secret-9999"
         os.environ.pop("DEEPSEEK_API_KEY", None)
+        os.environ.pop("DENOISE_ENABLED", None)
         configure_config_router(app, env_path=self._env_file)
         self.client = TestClient(app)
 
@@ -82,6 +91,7 @@ class ConfigApiTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
         self.assertEqual(data["runtime"]["turn_mode"], "auto")
+        self.assertFalse(data["runtime"]["denoise_enabled"])
         self.assertEqual(data["network"]["device_ws_urls"], ["ws://192.168.1.65:7860/ws/device"])
         self.assertTrue(data["services"]["gateway"]["reachable"])
         self.assertEqual(data["services"]["gateway"]["warm_minimax_slots"], 2)
@@ -101,7 +111,7 @@ class ConfigApiTests(unittest.TestCase):
             resp = self.client.put(
                 "/api/config",
                 json={
-                    "runtime": {"turn_mode": "manual", "engine": "cloud"},
+                    "runtime": {"turn_mode": "manual", "engine": "cloud", "denoise_enabled": True},
                     "secrets": {
                         "DEEPSEEK_API_KEY": "ds-live-key-1234",
                         "MINIMAX_API_KEY": "",
@@ -112,6 +122,7 @@ class ConfigApiTests(unittest.TestCase):
         data = resp.json()
         self.assertEqual(data["runtime"]["turn_mode"], "manual")
         self.assertEqual(data["runtime"]["engine"], "cloud")
+        self.assertTrue(data["runtime"]["denoise_enabled"])
         self.assertTrue(data["gateway_reloaded"])
         self.assertTrue(data["sidecar_restart_recommended"])
         mock_reload.assert_awaited_once()

@@ -171,6 +171,10 @@ class Settings:
     model_gateway_url: str = "http://127.0.0.1:7862"
     model_gateway_enabled: bool = True
     model_routing_profile: str = "zh-en-mixed"
+    # Local 16 kHz / 10 ms input noise suppression (SpeexDSP via pyspeex-noise).
+    # Off by default; suppresses stationary background noise (fan, hum, hiss)
+    # and does NOT remove nearby human voices.
+    denoise_enabled: bool = False
 
 
 def _parse_bool_env(name: str) -> bool:
@@ -360,4 +364,5 @@ def load_settings() -> Settings:
         not in ("0", "false", "no", "off"),
         model_routing_profile=os.environ.get("MODEL_ROUTING_PROFILE", "zh-en-mixed").strip()
         or "zh-en-mixed",
+        denoise_enabled=_parse_bool_env("DENOISE_ENABLED"),
     )

@@ -66,6 +66,7 @@ async def _build_config_payload(
             "resolved_engine": resolved_engine,
             "env_engine_override": bool(os.environ.get("ENGINE", "").strip() not in ("", "auto")),
             "turn_mode": settings.turn_mode,
+            "denoise_enabled": settings.denoise_enabled,
             "model_routing_profile": settings.model_routing_profile,
             "model_gateway_enabled": settings.model_gateway_enabled,
             "model_gateway_url": settings.model_gateway_url,

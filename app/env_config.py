@@ -306,6 +306,11 @@ def validate_runtime_updates(runtime: dict[str, Any]) -> dict[str, str]:
         enabled = val if isinstance(val, bool) else str(val).strip().lower() in ("true", "1", "yes", "on")
         updates["MODEL_GATEWAY_ENABLED"] = "true" if enabled else "false"
 
+    if "denoise_enabled" in runtime and runtime["denoise_enabled"] is not None:
+        val = runtime["denoise_enabled"]
+        enabled = val if isinstance(val, bool) else str(val).strip().lower() in ("true", "1", "yes", "on")
+        updates["DENOISE_ENABLED"] = "true" if enabled else "false"
+
     if "omlx_base_url" in runtime and runtime["omlx_base_url"] is not None:
         url = str(runtime["omlx_base_url"]).strip()
         if url and not (url.startswith("http://") or url.startswith("https://")):
