@@ -81,12 +81,29 @@ class _HarnessInputTransport(BaseInputTransport):
         await self.set_transport_ready(frame)
 
 
-def test_denoise_enabled_defaults_to_false_and_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_denoise_enabled_defaults_to_true_and_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("DENOISE_ENABLED", raising=False)
     settings = load_settings()
-    assert settings.denoise_enabled is False
-    assert build_local_denoise_filter(settings) is None
+    assert settings.denoise_enabled is True
+    default_filt = build_local_denoise_filter(settings)
+    assert isinstance(default_filt, LocalDenoiseFilter)
+    assert default_filt.enabled is True
 
+    # Empty or whitespace-only env var also keeps the True default
+    for blank in ("", "   "):
+        monkeypatch.setenv("DENOISE_ENABLED", blank)
+        blank_settings = load_settings()
+        assert blank_settings.denoise_enabled is True
+        assert isinstance(build_local_denoise_filter(blank_settings), LocalDenoiseFilter)
+
+    # Explicit falsy values disable local denoising
+    for falsy in ("false", "0", "no", "off", "FALSE", " Off "):
+        monkeypatch.setenv("DENOISE_ENABLED", falsy)
+        disabled_settings = load_settings()
+        assert disabled_settings.denoise_enabled is False
+        assert build_local_denoise_filter(disabled_settings) is None
+
+    # Explicit truthy values keep it enabled
     for truthy in ("true", "1", "yes", "on", "TRUE"):
         monkeypatch.setenv("DENOISE_ENABLED", truthy)
         enabled_settings = load_settings()
@@ -95,8 +112,11 @@ def test_denoise_enabled_defaults_to_false_and_reads_env(monkeypatch: pytest.Mon
         assert isinstance(filt, LocalDenoiseFilter)
         assert filt.enabled is True
 
-    monkeypatch.setenv("DENOISE_ENABLED", "false")
-    assert load_settings().denoise_enabled is False
+    # Verify other _parse_bool_env flags still default to False when unset
+    monkeypatch.delenv("ENGINE", raising=False)
+    monkeypatch.delenv("FORCE_OFFLINE", raising=False)
+    monkeypatch.delenv("FORCE_ONLINE", raising=False)
+    assert load_settings().engine == "auto"
 
 
 @pytest.mark.asyncio

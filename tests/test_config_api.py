@@ -91,7 +91,7 @@ class ConfigApiTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
         self.assertEqual(data["runtime"]["turn_mode"], "auto")
-        self.assertFalse(data["runtime"]["denoise_enabled"])
+        self.assertTrue(data["runtime"]["denoise_enabled"])
         self.assertEqual(data["network"]["device_ws_urls"], ["ws://192.168.1.65:7860/ws/device"])
         self.assertTrue(data["services"]["gateway"]["reachable"])
         self.assertEqual(data["services"]["gateway"]["warm_minimax_slots"], 2)
@@ -111,7 +111,7 @@ class ConfigApiTests(unittest.TestCase):
             resp = self.client.put(
                 "/api/config",
                 json={
-                    "runtime": {"turn_mode": "manual", "engine": "cloud", "denoise_enabled": True},
+                    "runtime": {"turn_mode": "manual", "engine": "cloud", "denoise_enabled": False},
                     "secrets": {
                         "DEEPSEEK_API_KEY": "ds-live-key-1234",
                         "MINIMAX_API_KEY": "",
@@ -122,7 +122,7 @@ class ConfigApiTests(unittest.TestCase):
         data = resp.json()
         self.assertEqual(data["runtime"]["turn_mode"], "manual")
         self.assertEqual(data["runtime"]["engine"], "cloud")
-        self.assertTrue(data["runtime"]["denoise_enabled"])
+        self.assertFalse(data["runtime"]["denoise_enabled"])
         self.assertTrue(data["gateway_reloaded"])
         self.assertTrue(data["sidecar_restart_recommended"])
         mock_reload.assert_awaited_once()
@@ -136,6 +136,7 @@ class ConfigApiTests(unittest.TestCase):
         self.assertIn("DEEPSEEK_API_KEY=ds-live-key-1234", written)
         self.assertIn("MINIMAX_API_KEY=", written)
         self.assertIn("TURN_MODE=manual", written)
+        self.assertIn("DENOISE_ENABLED=false", written)
 
     def test_put_config_rejects_unknown_secret_and_invalid_runtime(self) -> None:
         resp_bad_key = self.client.put("/api/config", json={"secrets": {"PATH": "/evil"}})

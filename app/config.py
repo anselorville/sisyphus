@@ -172,18 +172,25 @@ class Settings:
     model_gateway_enabled: bool = True
     model_routing_profile: str = "zh-en-mixed"
     # Local 16 kHz / 10 ms input noise suppression (SpeexDSP via pyspeex-noise).
-    # Off by default; suppresses stationary background noise (fan, hum, hiss)
+    # On by default; suppresses stationary background noise (fan, hum, hiss)
     # and does NOT remove nearby human voices.
-    denoise_enabled: bool = False
+    denoise_enabled: bool = True
 
 
-def _parse_bool_env(name: str) -> bool:
+def _parse_bool_env(name: str, *, default: bool = False) -> bool:
     """Parse a boolean-ish environment variable (case-insensitive).
 
-    Recognizes "true"/"1"/"yes"/"on" as True; anything else (including
-    unset/empty) is False.
+    When ``default=False`` (the default), recognizes ``"true"/"1"/"yes"/"on"``
+    as True and anything else (including unset/empty) as False.
+    When ``default=True``, unset/empty resolves to True and only explicit
+    ``"false"/"0"/"no"/"off"`` resolves to False.
     """
-    return os.environ.get(name, "").strip().lower() in ("true", "1", "yes", "on")
+    raw = os.environ.get(name, "").strip().lower()
+    if not raw:
+        return default
+    if default:
+        return raw not in ("false", "0", "no", "off")
+    return raw in ("true", "1", "yes", "on")
 
 
 def _parse_csv_env(name: str) -> list[str]:
@@ -364,5 +371,5 @@ def load_settings() -> Settings:
         not in ("0", "false", "no", "off"),
         model_routing_profile=os.environ.get("MODEL_ROUTING_PROFILE", "zh-en-mixed").strip()
         or "zh-en-mixed",
-        denoise_enabled=_parse_bool_env("DENOISE_ENABLED"),
+        denoise_enabled=_parse_bool_env("DENOISE_ENABLED", default=True),
     )
